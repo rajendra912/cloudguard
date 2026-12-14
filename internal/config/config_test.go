@@ -1,0 +1,256 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/rajendra912/cloudguard/internal/models"
+)
+
+func TestLoadValidFile(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, ".cloudguard.yaml")
+
+	content := `
+disabled_rules:
+  - cg-dkr-006
+  - " CG-TF-005 "
+ignore_paths:
+  - "examples"
+  - "build"
+fail_on: critical
+ai:
+  model: "gemini-2.5-pro"
+  timeout_seconds: 45
+`
+	if err := os.WriteFile(cfgPath, []byte(content), 0o644); err != nil {
+		t.Fatalf("write temp config: %v", err)
+	}
+
+	cfg, err := Load(cfgPath)
+	if err != nil {
+		t.Fatalf("Load returned unexpected error: %v", err)
+	}
+
+	wantDisabled := []string{"CG-DKR-006", "CG-TF-005"}
+	if !reflect.DeepEqual(cfg.DisabledRules, wantDisabled) {
+		t.Errorf("DisabledRules = %v, want %v", cfg.DisabledRules, wantDisabled)
+	}
+	wantIgnore := []string{"examples", "build"}
+	if !reflect.DeepEqual(cfg.IgnorePaths, wantIgnore) {
+		t.Errorf("IgnorePaths = %v, want %v", cfg.IgnorePaths, wantIgnore)
+	}
+	if cfg.FailOn != models.SeverityCritical {
+		t.Errorf("FailOn = %q, want %q", cfg.FailOn, models.SeverityCritical)
+	}
+	if cfg.AI.Model != "gemini-2.5-pro" {
+		t.Errorf("AI.Model = %q, want %q", cfg.AI.Model, "gemini-2.5-pro")
+	}
+	if cfg.AI.TimeoutSeconds != 45 {
+		t.Errorf("AI.TimeoutSeconds = %d, want 45", cfg.AI.TimeoutSeconds)
+	}
+	if cfg.AITimeout() != 45*time.Second {
+		t.Errorf("AITimeout() = %v, want 45s", cfg.AITimeout())
+	}
+	if !cfg.IsRuleDisabled("cg-dkr-006") || !cfg.IsRuleDisabled("CG-TF-005") {
+		t.Error("expected disabled rules to match case-insensitively")
+	}
+	if cfg.IsRuleDisabled("CG-DKR-001") {
+		t.Error("expected CG-DKR-001 not to be disabled")
+	}
+}
+
+func TestLoadFailOnNone(t *testing.T) {
+	cfg, err := Parse([]byte("fail_on: \" none \"\n"))
+	if err != nil {
+		t.Fatalf("expected fail_on: NONE to be valid, got error: %v", err)
+	}
+	if cfg.FailOn != models.SeverityNone {
+		t.Errorf("FailOn = %q, want %q", cfg.FailOn, models.SeverityNone)
+	}
+}
+
+func TestLoadFallbackDefaultWhenFileMissing(t *testing.T) {
+	missingPath := filepath.Join(t.TempDir(), "does-not-exist.yaml")
+
+	cfg, err := Load(missingPath)
+	if err != nil {
+		t.Fatalf("expected default fallback without error, got: %v", err)
+	}
+
+	want := Default()
+	if !reflect.DeepEqual(cfg, want) {
+		t.Errorf("Load(missing) = %+v, want default %+v", cfg, want)
+	}
+}
+
+func TestLoadExplicitErrorsWhenMissing(t *testing.T) {
+	missingPath := filepath.Join(t.TempDir(), "missing.yaml")
+
+	if _, err := LoadExplicit(missingPath); err == nil {
+		t.Fatal("expected error from LoadExplicit on missing file, got nil")
+	}
+	if _, err := LoadForCLI(missingPath); err == nil {
+		t.Fatal("expected error from LoadForCLI on explicit missing file, got nil")
+	}
+}
+
+func TestLoadPartialAndCommentOnlyFiles(t *testing.T) {
+	t.Run("partial overrides keep defaults", func(t *testing.T) {
+		dir := t.TempDir()
+		cfgPath := filepath.Join(dir, ".cloudguard.yaml")
+		content := `
+fail_on: MEDIUM
+ai:
+  model: "gemini-2.5-pro"
+`
+		if err := os.WriteFile(cfgPath, []byte(content), 0o644); err != nil {
+			t.Fatalf("write temp config: %v", err)
+		}
+
+		cfg, err := Load(cfgPath)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if cfg.FailOn != models.SeverityMedium {
+			t.Errorf("FailOn = %q, want MEDIUM", cfg.FailOn)
+		}
+		if cfg.AI.Model != "gemini-2.5-pro" {
+			t.Errorf("AI.Model = %q, want gemini-2.5-pro", cfg.AI.Model)
+		}
+		if cfg.AI.TimeoutSeconds != DefaultAITimeoutSec {
+			t.Errorf("AI.TimeoutSeconds = %d, want default %d", cfg.AI.TimeoutSeconds, DefaultAITimeoutSec)
+		}
+		if len(cfg.IgnorePaths) == 0 {
+			t.Error("expected default IgnorePaths to be preserved when omitted")
+		}
+	})
+
+	t.Run("explicit empty ignore_paths clears defaults", func(t *testing.T) {
+		cfg, err := Parse([]byte("ignore_paths: []\n"))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(cfg.IgnorePaths) != 0 {
+			t.Errorf("expected empty IgnorePaths, got %v", cfg.IgnorePaths)
+		}
+	})
+
+	t.Run("comments-only file returns defaults", func(t *testing.T) {
+		cfg, err := Parse([]byte("# just a comment\n   # another comment\n"))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !reflect.DeepEqual(cfg, Default()) {
+			t.Errorf("got %+v, want %+v", cfg, Default())
+		}
+	})
+}
+
+func TestLoadMalformedAndInvalidYAML(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+	}{
+		{
+			name:    "broken yaml syntax",
+			content: "fail_on: HIGH\nai:\n  model: [unclosed\n",
+		},
+		{
+			name:    "tab indentation syntax error",
+			content: "ai:\n\tmodel: gemini-2.5-flash\n",
+		},
+		{
+			name:    "unknown field typo fail_onn",
+			content: "fail_onn: HIGH\n",
+		},
+		{
+			name:    "unknown field typo disable_rules",
+			content: "disable_rules:\n  - CG-DKR-001\n",
+		},
+		{
+			name:    "unknown rule id in disabled_rules",
+			content: "disabled_rules:\n  - CG-DKR-999\n",
+		},
+		{
+			name:    "invalid fail_on severity",
+			content: "fail_on: EXTREME\n",
+		},
+		{
+			name:    "non-positive ai timeout",
+			content: "ai:\n  timeout_seconds: 0\n",
+		},
+		{
+			name:    "negative ai timeout",
+			content: "ai:\n  timeout_seconds: -5\n",
+		},
+		{
+			name:    "blank ai model",
+			content: "ai:\n  model: \"   \"\n",
+		},
+		{
+			name:    "empty disabled rule item",
+			content: "disabled_rules:\n  - \"\"\n",
+		},
+		{
+			name:    "empty ignore path item",
+			content: "ignore_paths:\n  - \"   \"\n",
+		},
+		{
+			name:    "wrong type for timeout",
+			content: "ai:\n  timeout_seconds: \"thirty\"\n",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			cfgPath := filepath.Join(dir, ".cloudguard.yaml")
+			if err := os.WriteFile(cfgPath, []byte(tc.content), 0o644); err != nil {
+				t.Fatalf("write temp config: %v", err)
+			}
+
+			if _, err := Load(cfgPath); err == nil {
+				t.Fatalf("expected error for %s, got nil", tc.name)
+			}
+		})
+	}
+}
+
+func TestDefaultTemplateMatchesDefaultConfig(t *testing.T) {
+	parsed, err := Parse([]byte(DefaultTemplate()))
+	if err != nil {
+		t.Fatalf("DefaultTemplate failed to parse: %v", err)
+	}
+
+	want := Default()
+	if !reflect.DeepEqual(parsed, want) {
+		t.Errorf("parsed DefaultTemplate = %+v, want %+v", parsed, want)
+	}
+}
+
+func TestDefaultConfigConcurrencySafety(t *testing.T) {
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			cfg := Default()
+			cfg.IgnorePaths[0] = "mutated"
+			cfg.DisabledRules = append(cfg.DisabledRules, "CG-DKR-001")
+		}()
+	}
+	wg.Wait()
+
+	fresh := Default()
+	if fresh.IgnorePaths[0] != ".git" {
+		t.Errorf("Default() shared mutable slice; IgnorePaths[0] = %q", fresh.IgnorePaths[0])
+	}
+	if len(fresh.DisabledRules) != 0 {
+		t.Errorf("Default() shared DisabledRules; got %v", fresh.DisabledRules)
+	}
+}

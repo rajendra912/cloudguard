@@ -1,0 +1,287 @@
+package main
+
+import (
+	"bytes"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/rajendra912/cloudguard/internal/config"
+	"github.com/rajendra912/cloudguard/internal/models"
+	"github.com/rajendra912/cloudguard/internal/rules"
+)
+
+func executeCLI(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+	cmd := newRootCmd()
+	var buf bytes.Buffer
+	cmd.SetOut(&buf)
+	cmd.SetErr(&buf)
+	cmd.SetArgs(args)
+	err := cmd.Execute()
+	return buf.String(), err
+}
+
+func TestScanHelpFlags(t *testing.T) {
+	out, err := executeCLI(t, "scan", "--help")
+	if err != nil {
+		t.Fatalf("scan --help failed: %v", err)
+	}
+
+	requiredFlags := []string{
+		"--format",
+		"--fail-on",
+		"--no-ai",
+		"--fix",
+		"--fix-yes",
+		"--config",
+		"--output",
+		"--concurrency",
+	}
+	for _, flag := range requiredFlags {
+		if !strings.Contains(out, flag) {
+			t.Errorf("scan --help missing required flag %s\noutput:\n%s", flag, out)
+		}
+	}
+}
+
+func TestResolveScanConfig(t *testing.T) {
+	targetDir := t.TempDir()
+	cfgPath := filepath.Join(targetDir, "custom.yaml")
+	if err := os.WriteFile(cfgPath, []byte("fail_on: MEDIUM\n"), 0o644); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	t.Run("inherits fail_on from config and fix-yes implies fix", func(t *testing.T) {
+		res, err := resolveScanConfig(targetDir, &scanOptions{
+			format:      "SARIF",
+			configPath:  cfgPath,
+			fixYes:      true,
+			concurrency: 4,
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if res.Format != "sarif" {
+			t.Errorf("Format = %q, want sarif", res.Format)
+		}
+		if res.FailOn != models.SeverityMedium {
+			t.Errorf("FailOn = %q, want MEDIUM", res.FailOn)
+		}
+		if !res.Fix || !res.FixYes {
+			t.Errorf("expected Fix and FixYes to be true, got Fix=%v FixYes=%v", res.Fix, res.FixYes)
+		}
+	})
+
+	t.Run("CLI --fail-on overrides config fail_on with trimming and casing", func(t *testing.T) {
+		res, err := resolveScanConfig(targetDir, &scanOptions{
+			format:      "json",
+			failOn:      " high ",
+			configPath:  cfgPath,
+			concurrency: 2,
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if res.FailOn != models.SeverityHigh {
+			t.Errorf("FailOn = %q, want HIGH", res.FailOn)
+		}
+	})
+
+	t.Run("CLI --fail-on NONE is accepted", func(t *testing.T) {
+		res, err := resolveScanConfig(targetDir, &scanOptions{
+			format:      "table",
+			failOn:      " none ",
+			configPath:  cfgPath,
+			concurrency: 1,
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if res.FailOn != models.SeverityNone {
+			t.Errorf("FailOn = %q, want NONE", res.FailOn)
+		}
+	})
+
+	t.Run("rejects invalid format", func(t *testing.T) {
+		_, err := resolveScanConfig(targetDir, &scanOptions{format: "xml", concurrency: 1})
+		if err == nil {
+			t.Fatal("expected error for invalid format")
+		}
+	})
+
+	t.Run("rejects zero concurrency", func(t *testing.T) {
+		_, err := resolveScanConfig(targetDir, &scanOptions{format: "table", concurrency: 0})
+		if err == nil {
+			t.Fatal("expected error for concurrency 0")
+		}
+	})
+
+	t.Run("rejects negative concurrency", func(t *testing.T) {
+		_, err := resolveScanConfig(targetDir, &scanOptions{format: "table", concurrency: -2})
+		if err == nil {
+			t.Fatal("expected error for negative concurrency")
+		}
+	})
+
+	t.Run("rejects invalid fail-on flag", func(t *testing.T) {
+		_, err := resolveScanConfig(targetDir, &scanOptions{format: "table", failOn: "BOGUS", concurrency: 1})
+		if err == nil {
+			t.Fatal("expected error for invalid --fail-on")
+		}
+	})
+
+	t.Run("rejects missing explicit config", func(t *testing.T) {
+		_, err := resolveScanConfig(targetDir, &scanOptions{
+			format:      "table",
+			configPath:  filepath.Join(targetDir, "missing.yaml"),
+			concurrency: 1,
+		})
+		if err == nil {
+			t.Fatal("expected error for missing explicit --config")
+		}
+	})
+
+	t.Run("rejects nonexistent path", func(t *testing.T) {
+		_, err := resolveScanConfig(filepath.Join(targetDir, "nope"), &scanOptions{format: "table", concurrency: 1})
+		if err == nil {
+			t.Fatal("expected error for nonexistent target path")
+		}
+	})
+}
+
+func TestScanCommandAntiPlaceholderAndFlags(t *testing.T) {
+	targetDir := t.TempDir()
+
+	tests := []struct {
+		name string
+		args []string
+	}{
+		{
+			name: "valid path with --fail-on NONE returns honest Phase 2 exit code 2",
+			args: []string{"scan", targetDir, "--fail-on", "NONE", "--no-ai"},
+		},
+		{
+			name: "invalid concurrency -2 returns exit code 2",
+			args: []string{"scan", targetDir, "--concurrency", "-2"},
+		},
+		{
+			name: "invalid format returns exit code 2",
+			args: []string{"scan", targetDir, "--format", "csv"},
+		},
+		{
+			name: "nonexistent path returns exit code 2",
+			args: []string{"scan", filepath.Join(targetDir, "does-not-exist")},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := executeCLI(t, tc.args...)
+			if err == nil {
+				t.Fatalf("expected ExitCodeError, got nil")
+			}
+			var exitErr *ExitError
+			if !errors.As(err, &exitErr) {
+				t.Fatalf("expected *ExitError, got %T: %v", err, err)
+			}
+			if exitErr.Code != models.ExitCodeError {
+				t.Errorf("exit code = %d, want %d", exitErr.Code, models.ExitCodeError)
+			}
+		})
+	}
+}
+
+func TestRulesCommand(t *testing.T) {
+	out, err := executeCLI(t, "rules")
+	if err != nil {
+		t.Fatalf("rules command failed: %v", err)
+	}
+
+	for _, r := range rules.AllRules() {
+		if !strings.Contains(out, r.ID) {
+			t.Errorf("rules output missing %s", r.ID)
+		}
+	}
+	if !strings.Contains(out, "Total: 18 rules") {
+		t.Errorf("expected total 18 rules summary, got:\n%s", out)
+	}
+
+	filtered, err := executeCLI(t, "rules", "--target", "terraform", "--category", "cost")
+	if err != nil {
+		t.Fatalf("filtered rules command failed: %v", err)
+	}
+	if !strings.Contains(filtered, "CG-TF-004") || !strings.Contains(filtered, "CG-TF-005") {
+		t.Errorf("expected CG-TF-004 and CG-TF-005 in filtered output:\n%s", filtered)
+	}
+	if strings.Contains(filtered, "CG-DKR-001") {
+		t.Errorf("unexpected Dockerfile rule in terraform filter:\n%s", filtered)
+	}
+
+	if _, err := executeCLI(t, "rules", "--severity", "NONE"); err == nil {
+		t.Fatal("expected rules --severity NONE to fail")
+	}
+}
+
+func TestInitCommand(t *testing.T) {
+	tmpDir := t.TempDir()
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("getwd: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = os.Chdir(origWD)
+	})
+	if err := os.Chdir(tmpDir); err != nil {
+		t.Fatalf("chdir: %v", err)
+	}
+
+	out, err := executeCLI(t, "init")
+	if err != nil {
+		t.Fatalf("init failed: %v", err)
+	}
+	if !strings.Contains(out, config.DefaultConfigFileName) {
+		t.Errorf("expected output to mention %s, got %q", config.DefaultConfigFileName, out)
+	}
+
+	loaded, err := config.LoadExplicit(filepath.Join(tmpDir, config.DefaultConfigFileName))
+	if err != nil {
+		t.Fatalf("generated config failed validation: %v", err)
+	}
+	if loaded.FailOn != config.DefaultFailOn {
+		t.Errorf("loaded FailOn = %q, want %q", loaded.FailOn, config.DefaultFailOn)
+	}
+
+	// Second init without --force must fail.
+	if _, err := executeCLI(t, "init"); err == nil {
+		t.Fatal("expected init to fail when .cloudguard.yaml already exists")
+	}
+
+	// Second init with --force must succeed.
+	if _, err := executeCLI(t, "init", "--force"); err != nil {
+		t.Fatalf("init --force failed: %v", err)
+	}
+}
+
+func TestVersionCommand(t *testing.T) {
+	origVer, origCommit, origDate := version, commit, buildDate
+	t.Cleanup(func() {
+		version, commit, buildDate = origVer, origCommit, origDate
+	})
+
+	version = "v0.1.0-test"
+	commit = "abc1234"
+	buildDate = "2026-12-14T16:30:00Z"
+
+	out, err := executeCLI(t, "version")
+	if err != nil {
+		t.Fatalf("version command failed: %v", err)
+	}
+	for _, want := range []string{"v0.1.0-test", "abc1234", "2026-12-14T16:30:00Z"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("version output missing %q:\n%s", want, out)
+		}
+	}
+}

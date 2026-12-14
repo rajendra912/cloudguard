@@ -1,0 +1,31 @@
+# Binaries and build artifacts
+bin/
+dist/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Test & coverage output
+*.test
+*.out
+coverage.out
+coverage.html
+
+# Local secrets & overrides
+.env
+.env.*
+.cloudguard.local.yaml
+
+# Internal AI prompt notes (never commit to public repo)
+PROMPTS.md
+PROMPT_PHASE_*.md
+
+# Editor & OS files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
