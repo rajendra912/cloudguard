@@ -191,6 +191,21 @@ func TestScanCommandLayer1EndToEndAndExitCodes(t *testing.T) {
 		}
 	})
 
+	t.Run("vulnerable fixtures without GEMINI_API_KEY gracefully fallback to Layer 1", func(t *testing.T) {
+		t.Setenv("GEMINI_API_KEY", "")
+		out, err := executeCLI(t, "scan", vulnDir)
+		var exitErr *ExitError
+		if !errors.As(err, &exitErr) || exitErr.Code != models.ExitCodeViolation {
+			t.Fatalf("expected ExitCodeViolation (1) on graceful fallback, got err=%v", err)
+		}
+		if !strings.Contains(out, "GEMINI_API_KEY not set") {
+			t.Errorf("expected fallback warning in output:\n%s", out)
+		}
+		if !strings.Contains(out, "findings=18") || !strings.Contains(out, "ai=false") {
+			t.Errorf("expected 18 Layer 1 findings and ai=false in output:\n%s", out)
+		}
+	})
+
 	t.Run("secure fixtures with --no-ai produce 0 findings and exit code 0", func(t *testing.T) {
 		out, err := executeCLI(t, "scan", secureDir, "--no-ai")
 		if err != nil {

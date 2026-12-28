@@ -70,17 +70,10 @@ func newScanCmd() *cobra.Command {
 				return &ExitError{Code: models.ExitCodeError, Err: err}
 			}
 
-			if !resolved.NoAI {
-				return &ExitError{
-					Code: models.ExitCodeError,
-					Err:  errors.New("Gemini AI Layer 2 analyzer will be activated in Phase 3; pass --no-ai to run the Layer 1 offline static scan"),
-				}
-			}
-
 			eng := engine.New(resolved.AppConfig)
 			result, warnings, err := eng.Scan(cmd.Context(), resolved.TargetPath, engine.Options{
 				Concurrency: resolved.Concurrency,
-				AIEnabled:   false,
+				AIEnabled:   !resolved.NoAI,
 			})
 			if err != nil {
 				return &ExitError{Code: models.ExitCodeError, Err: err}
@@ -88,6 +81,9 @@ func newScanCmd() *cobra.Command {
 
 			for _, w := range warnings {
 				fmt.Fprintf(cmd.ErrOrStderr(), "Warning [%s]: %s\n", w.FilePath, w.Message)
+			}
+			if resolved.Fix {
+				fmt.Fprintln(cmd.ErrOrStderr(), "Note: interactive --fix patch application will be activated in Phase 4; validated AI patches are included in the scan result.")
 			}
 
 			if err := writeInterimReport(cmd.OutOrStdout(), resolved.OutputPath, resolved.Format, result); err != nil {
@@ -198,19 +194,23 @@ func renderInterimTable(w io.Writer, result *models.ScanResult) {
 		fmt.Fprintln(w, "No security or cost violations detected.")
 	} else {
 		tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-		fmt.Fprintln(tw, "SEVERITY\tRULE ID\tCATEGORY\tLOCATION\tTITLE")
-		fmt.Fprintln(tw, "--------\t-------\t--------\t--------\t-----")
+		fmt.Fprintln(tw, "SEVERITY\tRULE ID\tSOURCE\tCATEGORY\tLOCATION\tTITLE")
+		fmt.Fprintln(tw, "--------\t-------\t------\t--------\t--------\t-----")
 		for _, f := range result.Findings {
 			loc := fmt.Sprintf("%s:%d", f.FilePath, f.StartLine)
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", f.Severity, f.RuleID, f.Category, loc, f.Title)
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", f.Severity, f.RuleID, f.Source, f.Category, loc, f.Title)
 		}
 		_ = tw.Flush()
 	}
 
 	s := result.Summary
+	savingStr := ""
+	if s.TotalEstimatedSavingUSD > 0 {
+		savingStr = fmt.Sprintf(", est_saving=$%.2f/mo", s.TotalEstimatedSavingUSD)
+	}
 	fmt.Fprintf(
 		w,
-		"\nSummary: scanned=%d files, findings=%d (CRITICAL=%d, HIGH=%d, MEDIUM=%d, LOW=%d), health_score=%d/100, duration=%dms\n",
+		"\nSummary: scanned=%d files, findings=%d (CRITICAL=%d, HIGH=%d, MEDIUM=%d, LOW=%d), health_score=%d/100, ai=%v%s, duration=%dms\n",
 		s.TotalFilesScanned,
 		s.TotalFindings,
 		s.BySeverity[string(models.SeverityCritical)],
@@ -218,6 +218,8 @@ func renderInterimTable(w io.Writer, result *models.ScanResult) {
 		s.BySeverity[string(models.SeverityMedium)],
 		s.BySeverity[string(models.SeverityLow)],
 		s.HealthScore,
+		s.AIEnabled,
+		savingStr,
 		s.DurationMs,
 	)
 }

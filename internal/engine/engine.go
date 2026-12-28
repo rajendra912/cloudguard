@@ -8,9 +8,11 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/rajendra912/cloudguard/internal/ai"
 	"github.com/rajendra912/cloudguard/internal/config"
 	"github.com/rajendra912/cloudguard/internal/models"
 	"github.com/rajendra912/cloudguard/internal/parser"
@@ -18,14 +20,19 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
-// Options controls parallel execution and limits for a single scan run.
+// DefaultAIConcurrency caps simultaneous Layer 2 Gemini API calls to prevent HTTP 429 bursts.
+const DefaultAIConcurrency = 3
+
+// Options controls parallel execution, AI wiring, and safety limits for a single scan run.
 type Options struct {
 	Concurrency      int
+	AIConcurrency    int
 	AIEnabled        bool
+	Analyzer         ai.Analyzer
 	MaxFileSizeBytes int64
 }
 
-// Engine orchestrates file discovery, AST parsing, and parallel rule evaluation.
+// Engine orchestrates file discovery, AST parsing, Layer 1 static rules, and Layer 2 AI enrichment.
 type Engine struct {
 	cfg      *config.Config
 	registry *rules.Registry
@@ -42,7 +49,16 @@ func New(cfg *config.Config) *Engine {
 	}
 }
 
-// Scan audits targetPath concurrently using errgroup and returns deterministically ordered findings.
+type scannedFile struct {
+	displayPath string
+	target      rules.TargetType
+	rawLines    []string
+	ignores     *parser.IgnoreMap
+	findings    []models.Finding
+}
+
+// Scan audits targetPath concurrently using errgroup, optionally enriches results via Layer 2 AI
+// with graceful fallback, and returns deterministically ordered findings.
 func (e *Engine) Scan(ctx context.Context, targetPath string, opts Options) (*models.ScanResult, []ScanWarning, error) {
 	start := time.Now()
 
@@ -64,10 +80,10 @@ func (e *Engine) Scan(ctx context.Context, targetPath string, opts Options) (*mo
 		return nil, warnings, err
 	}
 
+	// Layer 1: Full-speed offline static AST scan.
 	var (
-		mu           sync.Mutex
-		findings     []models.Finding
-		scannedCount int
+		mu          sync.Mutex
+		parsedFiles []*scannedFile
 	)
 
 	g, gctx := errgroup.WithContext(ctx)
@@ -101,7 +117,7 @@ func (e *Engine) Scan(ctx context.Context, targetPath string, opts Options) (*mo
 				return nil
 			}
 
-			fileFindings, parseErr := e.scanFile(displayPath, tf.Target, raw)
+			sf, parseErr := e.scanFile(displayPath, tf.Target, raw)
 			mu.Lock()
 			if parseErr != nil {
 				warnings = append(warnings, ScanWarning{
@@ -109,8 +125,7 @@ func (e *Engine) Scan(ctx context.Context, targetPath string, opts Options) (*mo
 					Message:  parseErr.Error(),
 				})
 			} else {
-				scannedCount++
-				findings = append(findings, fileFindings...)
+				parsedFiles = append(parsedFiles, sf)
 			}
 			mu.Unlock()
 			return nil
@@ -121,14 +136,31 @@ func (e *Engine) Scan(ctx context.Context, targetPath string, opts Options) (*mo
 		return nil, warnings, err
 	}
 
+	slices.SortFunc(parsedFiles, func(a, b *scannedFile) int {
+		return cmp.Compare(a.displayPath, b.displayPath)
+	})
+
+	// Layer 2: Optional rate-limited Gemini AI contextual enrichment with graceful fallback.
+	aiActive := false
+	if opts.AIEnabled {
+		analyzer, initWarning := e.resolveAnalyzer(ctx, opts)
+		if initWarning != nil {
+			warnings = append(warnings, *initWarning)
+		}
+		if analyzer != nil {
+			aiActive, warnings = e.runLayer2(ctx, analyzer, parsedFiles, opts.AIConcurrency, warnings)
+		}
+	}
+
+	findings := make([]models.Finding, 0)
+	for _, sf := range parsedFiles {
+		findings = append(findings, sf.findings...)
+	}
+
 	sortFindingsDeterministically(findings)
 	sortWarningsDeterministically(warnings)
 
-	if findings == nil {
-		findings = []models.Finding{}
-	}
-
-	summary := buildSummary(scannedCount, findings, time.Since(start), opts.AIEnabled)
+	summary := buildSummary(len(parsedFiles), findings, time.Since(start), aiActive)
 
 	return &models.ScanResult{
 		Findings: findings,
@@ -136,28 +168,234 @@ func (e *Engine) Scan(ctx context.Context, targetPath string, opts Options) (*mo
 	}, warnings, nil
 }
 
-func (e *Engine) scanFile(displayPath string, target rules.TargetType, raw []byte) ([]models.Finding, error) {
+func (e *Engine) resolveAnalyzer(ctx context.Context, opts Options) (ai.Analyzer, *ScanWarning) {
+	if opts.Analyzer != nil {
+		return opts.Analyzer, nil
+	}
+
+	apiKey := strings.TrimSpace(os.Getenv("GEMINI_API_KEY"))
+	if apiKey == "" {
+		return nil, &ScanWarning{
+			FilePath: "ai",
+			Message:  "GEMINI_API_KEY not set; falling back to Layer 1 static analysis",
+		}
+	}
+
+	client, err := ai.NewGeminiAnalyzer(ctx, ai.GeminiConfig{
+		APIKey:  apiKey,
+		Model:   e.cfg.AI.Model,
+		Timeout: e.cfg.AITimeout(),
+	})
+	if err != nil {
+		return nil, &ScanWarning{
+			FilePath: "ai",
+			Message:  fmt.Sprintf("failed to initialize Gemini AI client (falling back to Layer 1): %s", ai.SanitizeError(err, apiKey)),
+		}
+	}
+	return client, nil
+}
+
+func (e *Engine) runLayer2(
+	ctx context.Context,
+	analyzer ai.Analyzer,
+	parsedFiles []*scannedFile,
+	aiConcurrency int,
+	warnings []ScanWarning,
+) (bool, []ScanWarning) {
+	if len(parsedFiles) == 0 {
+		return true, warnings
+	}
+
+	if aiConcurrency <= 0 {
+		aiConcurrency = DefaultAIConcurrency
+	}
+
+	redactor := ai.NewRedactor()
+
+	var (
+		mu             sync.Mutex
+		anyAISucceeded bool
+	)
+
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(aiConcurrency)
+
+	for _, sf := range parsedFiles {
+		sf := sf
+		g.Go(func() error {
+			if err := gctx.Err(); err != nil {
+				return err
+			}
+
+			rawJoined := strings.Join(sf.rawLines, "\n")
+			redactedContent := redactor.Redact(rawJoined)
+			redactedLines := strings.Split(redactedContent, "\n")
+			redactedFindings := redactor.RedactFindings(sf.findings)
+
+			req := ai.AnalysisRequest{
+				FilePath:        sf.displayPath,
+				TargetType:      string(sf.target),
+				RedactedContent: ai.NumberedLines(redactedContent),
+				StaticFindings:  redactedFindings,
+			}
+
+			resp, err := analyzer.Analyze(gctx, req)
+			if err != nil {
+				mu.Lock()
+				warnings = append(warnings, ScanWarning{
+					FilePath: sf.displayPath,
+					Message:  fmt.Sprintf("AI analysis failed (falling back to Layer 1): %s", ai.SanitizeError(err)),
+				})
+				mu.Unlock()
+				return nil
+			}
+			if resp == nil {
+				return nil
+			}
+
+			patchWarnings := e.mergeAIResponse(sf, resp, redactedLines)
+
+			mu.Lock()
+			anyAISucceeded = true
+			warnings = append(warnings, patchWarnings...)
+			mu.Unlock()
+			return nil
+		})
+	}
+
+	_ = g.Wait()
+	return anyAISucceeded, warnings
+}
+
+func (e *Engine) mergeAIResponse(sf *scannedFile, resp *ai.AnalysisResponse, redactedLines []string) []ScanWarning {
+	var warnings []ScanWarning
+
+	// 1. Apply enrichments to matching Layer 1 findings.
+	for _, enr := range resp.Enrichments {
+		idx := findMatchingFindingIndex(sf.findings, enr.RuleID, enr.StartLine)
+		if idx == -1 {
+			continue
+		}
+
+		f := &sf.findings[idx]
+		if msg := strings.TrimSpace(enr.Message); msg != "" {
+			f.Message = msg
+		}
+		if rem := strings.TrimSpace(enr.Remediation); rem != "" {
+			f.Remediation = rem
+		}
+		if enr.EstimatedMonthlySavingUSD > 0 {
+			f.EstimatedMonthlySavingUSD = enr.EstimatedMonthlySavingUSD
+		}
+		if enr.Patch != nil {
+			validPatch, err := ai.ValidatePatch(enr.Patch, sf.rawLines, redactedLines)
+			if err != nil {
+				warnings = append(warnings, ScanWarning{
+					FilePath: sf.displayPath,
+					Message:  fmt.Sprintf("discarded invalid AI patch for %s (line %d): %v", f.RuleID, f.StartLine, err),
+				})
+			} else {
+				f.Patch = validPatch
+			}
+		}
+	}
+
+	// 2. Append validated contextual ExtraFindings (Source: models.SourceAI), respecting ignores & disabled_rules.
+	for _, extra := range resp.ExtraFindings {
+		validated, patchWarn, ok := ai.ValidateExtraFinding(extra, sf.displayPath, sf.rawLines, redactedLines)
+		if !ok {
+			warnings = append(warnings, ScanWarning{
+				FilePath: sf.displayPath,
+				Message:  fmt.Sprintf("discarded malformed AI extra finding %q (line %d)", extra.RuleID, extra.StartLine),
+			})
+			continue
+		}
+		if patchWarn != "" {
+			warnings = append(warnings, ScanWarning{
+				FilePath: sf.displayPath,
+				Message:  patchWarn,
+			})
+		}
+		if e.cfg.IsRuleDisabled(validated.RuleID) {
+			continue
+		}
+		if sf.ignores.IsIgnored(validated.StartLine, validated.RuleID) {
+			continue
+		}
+		sf.findings = append(sf.findings, validated)
+	}
+
+	return warnings
+}
+
+func findMatchingFindingIndex(findings []models.Finding, ruleID string, startLine int) int {
+	wantID := strings.ToUpper(strings.TrimSpace(ruleID))
+	if wantID == "" {
+		return -1
+	}
+
+	// Exact (RuleID, StartLine) match first.
+	for i := range findings {
+		if strings.EqualFold(findings[i].RuleID, wantID) && findings[i].StartLine == startLine {
+			return i
+		}
+	}
+
+	// Fallback: unique RuleID match within the file (tolerates ±1 line drift in enrichment reference).
+	matchedIdx := -1
+	count := 0
+	for i := range findings {
+		if strings.EqualFold(findings[i].RuleID, wantID) {
+			matchedIdx = i
+			count++
+		}
+	}
+	if count == 1 {
+		return matchedIdx
+	}
+	return -1
+}
+
+func (e *Engine) scanFile(displayPath string, target rules.TargetType, raw []byte) (*scannedFile, error) {
 	switch target {
 	case rules.TargetDockerfile:
 		ast, err := parser.ParseDockerfile(displayPath, raw)
 		if err != nil {
 			return nil, err
 		}
-		return e.registry.EvaluateDockerfile(ast), nil
+		return &scannedFile{
+			displayPath: displayPath,
+			target:      target,
+			rawLines:    ast.Lines,
+			ignores:     ast.Ignores,
+			findings:    e.registry.EvaluateDockerfile(ast),
+		}, nil
 
 	case rules.TargetCompose:
 		ast, err := parser.ParseCompose(displayPath, raw)
 		if err != nil {
 			return nil, err
 		}
-		return e.registry.EvaluateCompose(ast), nil
+		return &scannedFile{
+			displayPath: displayPath,
+			target:      target,
+			rawLines:    ast.Lines,
+			ignores:     ast.Ignores,
+			findings:    e.registry.EvaluateCompose(ast),
+		}, nil
 
 	case rules.TargetTerraform:
 		ast, err := parser.ParseTerraform(displayPath, raw)
 		if err != nil {
 			return nil, err
 		}
-		return e.registry.EvaluateTerraform(ast), nil
+		return &scannedFile{
+			displayPath: displayPath,
+			target:      target,
+			rawLines:    ast.Lines,
+			ignores:     ast.Ignores,
+			findings:    e.registry.EvaluateTerraform(ast),
+		}, nil
 
 	default:
 		return nil, fmt.Errorf("unsupported target type %q", target)
