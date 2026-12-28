@@ -1,0 +1,10 @@
+services:
+  app:
+    image: postgres:latest
+    privileged: true
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_PASSWORD: "hardcoded_super_secret"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock

@@ -1,12 +1,18 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"runtime"
 	"strings"
+	"text/tabwriter"
 
 	"github.com/rajendra912/cloudguard/internal/config"
+	"github.com/rajendra912/cloudguard/internal/engine"
 	"github.com/rajendra912/cloudguard/internal/models"
 	"github.com/spf13/cobra"
 )
@@ -64,17 +70,35 @@ func newScanCmd() *cobra.Command {
 				return &ExitError{Code: models.ExitCodeError, Err: err}
 			}
 
-			return &ExitError{
-				Code: models.ExitCodeError,
-				Err: fmt.Errorf(
-					"scan engine will be activated in Phase 2 (validated target=%q, format=%s, fail_on=%s, concurrency=%d, ai=%v)",
-					resolved.TargetPath,
-					resolved.Format,
-					resolved.FailOn,
-					resolved.Concurrency,
-					!resolved.NoAI,
-				),
+			if !resolved.NoAI {
+				return &ExitError{
+					Code: models.ExitCodeError,
+					Err:  errors.New("Gemini AI Layer 2 analyzer will be activated in Phase 3; pass --no-ai to run the Layer 1 offline static scan"),
+				}
 			}
+
+			eng := engine.New(resolved.AppConfig)
+			result, warnings, err := eng.Scan(cmd.Context(), resolved.TargetPath, engine.Options{
+				Concurrency: resolved.Concurrency,
+				AIEnabled:   false,
+			})
+			if err != nil {
+				return &ExitError{Code: models.ExitCodeError, Err: err}
+			}
+
+			for _, w := range warnings {
+				fmt.Fprintf(cmd.ErrOrStderr(), "Warning [%s]: %s\n", w.FilePath, w.Message)
+			}
+
+			if err := writeInterimReport(cmd.OutOrStdout(), resolved.OutputPath, resolved.Format, result); err != nil {
+				return &ExitError{Code: models.ExitCodeError, Err: err}
+			}
+
+			if result.HasFindingsAtLeast(resolved.FailOn) {
+				return &ExitError{Code: models.ExitCodeViolation}
+			}
+
+			return nil
 		},
 	}
 
@@ -108,6 +132,11 @@ func resolveScanConfig(targetPath string, opts *scanOptions) (*resolvedScanConfi
 		return nil, fmt.Errorf("invalid --concurrency %d: must be >= 1", opts.concurrency)
 	}
 
+	fix := opts.fix || opts.fixYes
+	if opts.noAI && fix {
+		return nil, errors.New("--fix and --fix-yes require Gemini AI Layer 2 and cannot be combined with --no-ai")
+	}
+
 	cfg, err := config.LoadForCLI(opts.configPath)
 	if err != nil {
 		return nil, err
@@ -126,8 +155,6 @@ func resolveScanConfig(targetPath string, opts *scanOptions) (*resolvedScanConfi
 		return nil, fmt.Errorf("invalid scan path %q: %w", targetPath, err)
 	}
 
-	fix := opts.fix || opts.fixYes
-
 	return &resolvedScanConfig{
 		TargetPath:  targetPath,
 		Format:      format,
@@ -139,4 +166,58 @@ func resolveScanConfig(targetPath string, opts *scanOptions) (*resolvedScanConfi
 		Concurrency: opts.concurrency,
 		AppConfig:   cfg,
 	}, nil
+}
+
+func writeInterimReport(stdout io.Writer, outputPath string, format string, result *models.ScanResult) error {
+	var buf bytes.Buffer
+
+	switch format {
+	case "json":
+		enc := json.NewEncoder(&buf)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(result); err != nil {
+			return fmt.Errorf("encode json report: %w", err)
+		}
+	default:
+		renderInterimTable(&buf, result)
+	}
+
+	if outputPath != "" {
+		if err := os.WriteFile(outputPath, buf.Bytes(), 0o644); err != nil {
+			return fmt.Errorf("write output %q: %w", outputPath, err)
+		}
+		return nil
+	}
+
+	_, err := io.Copy(stdout, &buf)
+	return err
+}
+
+func renderInterimTable(w io.Writer, result *models.ScanResult) {
+	if len(result.Findings) == 0 {
+		fmt.Fprintln(w, "No security or cost violations detected.")
+	} else {
+		tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+		fmt.Fprintln(tw, "SEVERITY\tRULE ID\tCATEGORY\tLOCATION\tTITLE")
+		fmt.Fprintln(tw, "--------\t-------\t--------\t--------\t-----")
+		for _, f := range result.Findings {
+			loc := fmt.Sprintf("%s:%d", f.FilePath, f.StartLine)
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", f.Severity, f.RuleID, f.Category, loc, f.Title)
+		}
+		_ = tw.Flush()
+	}
+
+	s := result.Summary
+	fmt.Fprintf(
+		w,
+		"\nSummary: scanned=%d files, findings=%d (CRITICAL=%d, HIGH=%d, MEDIUM=%d, LOW=%d), health_score=%d/100, duration=%dms\n",
+		s.TotalFilesScanned,
+		s.TotalFindings,
+		s.BySeverity[string(models.SeverityCritical)],
+		s.BySeverity[string(models.SeverityHigh)],
+		s.BySeverity[string(models.SeverityMedium)],
+		s.BySeverity[string(models.SeverityLow)],
+		s.HealthScore,
+		s.DurationMs,
+	)
 }

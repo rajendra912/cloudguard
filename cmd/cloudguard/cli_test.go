@@ -105,6 +105,15 @@ func TestResolveScanConfig(t *testing.T) {
 		}
 	})
 
+	t.Run("rejects --no-ai combined with --fix or --fix-yes", func(t *testing.T) {
+		if _, err := resolveScanConfig(targetDir, &scanOptions{format: "table", noAI: true, fix: true, concurrency: 1}); err == nil {
+			t.Fatal("expected error for --no-ai --fix")
+		}
+		if _, err := resolveScanConfig(targetDir, &scanOptions{format: "table", noAI: true, fixYes: true, concurrency: 1}); err == nil {
+			t.Fatal("expected error for --no-ai --fix-yes")
+		}
+	})
+
 	t.Run("rejects invalid format", func(t *testing.T) {
 		_, err := resolveScanConfig(targetDir, &scanOptions{format: "xml", concurrency: 1})
 		if err == nil {
@@ -152,46 +161,62 @@ func TestResolveScanConfig(t *testing.T) {
 	})
 }
 
-func TestScanCommandAntiPlaceholderAndFlags(t *testing.T) {
-	targetDir := t.TempDir()
+func TestScanCommandLayer1EndToEndAndExitCodes(t *testing.T) {
+	vulnDir := filepath.Join("..", "..", "testdata", "vulnerable")
+	secureDir := filepath.Join("..", "..", "testdata", "secure")
 
-	tests := []struct {
-		name string
-		args []string
-	}{
-		{
-			name: "valid path with --fail-on NONE returns honest Phase 2 exit code 2",
-			args: []string{"scan", targetDir, "--fail-on", "NONE", "--no-ai"},
-		},
-		{
-			name: "invalid concurrency -2 returns exit code 2",
-			args: []string{"scan", targetDir, "--concurrency", "-2"},
-		},
-		{
-			name: "invalid format returns exit code 2",
-			args: []string{"scan", targetDir, "--format", "csv"},
-		},
-		{
-			name: "nonexistent path returns exit code 2",
-			args: []string{"scan", filepath.Join(targetDir, "does-not-exist")},
-		},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			_, err := executeCLI(t, tc.args...)
-			if err == nil {
-				t.Fatalf("expected ExitCodeError, got nil")
+	t.Run("vulnerable fixtures with --no-ai detect 18 rules and exit code 1", func(t *testing.T) {
+		out, err := executeCLI(t, "scan", vulnDir, "--no-ai")
+		var exitErr *ExitError
+		if !errors.As(err, &exitErr) || exitErr.Code != models.ExitCodeViolation {
+			t.Fatalf("expected ExitCodeViolation (1), got err=%v", err)
+		}
+		for _, r := range rules.AllRules() {
+			if !strings.Contains(out, r.ID) {
+				t.Errorf("scan output missing rule %s\noutput:\n%s", r.ID, out)
 			}
+		}
+		if !strings.Contains(out, "findings=18") {
+			t.Errorf("expected findings=18 in summary, got:\n%s", out)
+		}
+	})
+
+	t.Run("vulnerable fixtures with --no-ai --fail-on NONE exit code 0", func(t *testing.T) {
+		out, err := executeCLI(t, "scan", vulnDir, "--no-ai", "--fail-on", "NONE")
+		if err != nil {
+			t.Fatalf("expected nil error (exit code 0) with --fail-on NONE, got: %v", err)
+		}
+		if !strings.Contains(out, "findings=18") {
+			t.Errorf("expected findings=18 in output, got:\n%s", out)
+		}
+	})
+
+	t.Run("secure fixtures with --no-ai produce 0 findings and exit code 0", func(t *testing.T) {
+		out, err := executeCLI(t, "scan", secureDir, "--no-ai")
+		if err != nil {
+			t.Fatalf("expected nil error (exit code 0) on secure fixtures, got: %v", err)
+		}
+		if !strings.Contains(out, "findings=0") {
+			t.Errorf("expected findings=0 in output, got:\n%s", out)
+		}
+	})
+
+	t.Run("invalid combinations return exit code 2", func(t *testing.T) {
+		cases := [][]string{
+			{"scan", vulnDir, "--no-ai", "--fix"},
+			{"scan", vulnDir, "--no-ai", "--fix-yes"},
+			{"scan", vulnDir, "--concurrency", "-2"},
+			{"scan", vulnDir, "--format", "csv"},
+			{"scan", filepath.Join(vulnDir, "does-not-exist"), "--no-ai"},
+		}
+		for _, args := range cases {
+			_, err := executeCLI(t, args...)
 			var exitErr *ExitError
-			if !errors.As(err, &exitErr) {
-				t.Fatalf("expected *ExitError, got %T: %v", err, err)
+			if !errors.As(err, &exitErr) || exitErr.Code != models.ExitCodeError {
+				t.Errorf("args %v: expected ExitCodeError (2), got err=%v", args, err)
 			}
-			if exitErr.Code != models.ExitCodeError {
-				t.Errorf("exit code = %d, want %d", exitErr.Code, models.ExitCodeError)
-			}
-		})
-	}
+		}
+	})
 }
 
 func TestRulesCommand(t *testing.T) {

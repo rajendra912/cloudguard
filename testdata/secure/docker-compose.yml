@@ -1,0 +1,21 @@
+services:
+  api:
+    image: nginx:1.27.3-alpine
+    ports:
+      - "127.0.0.1:8080:80"
+    environment:
+      - API_KEY=${API_KEY}
+    volumes:
+      - ./static:/usr/share/nginx/html:ro
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
+  db:
+    image: postgres:16.4-alpine
+    ports:
+      - "127.0.0.1:5432:5432"
+    environment:
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD}"
+    mem_limit: 512m
