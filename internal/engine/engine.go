@@ -141,15 +141,16 @@ func (e *Engine) Scan(ctx context.Context, targetPath string, opts Options) (*mo
 		return cmp.Compare(a.displayPath, b.displayPath)
 	})
 
-	// Layer 2: Optional rate-limited Gemini AI contextual enrichment with graceful fallback.
+	// Layer 2: Optional rate-limited AI contextual enrichment with graceful fallback.
 	aiActive := false
+	var aiProviders []string
 	if opts.AIEnabled {
 		analyzer, initWarning := e.resolveAnalyzer(ctx, opts)
 		if initWarning != nil {
 			warnings = append(warnings, *initWarning)
 		}
 		if analyzer != nil {
-			aiActive, warnings = e.runLayer2(ctx, analyzer, parsedFiles, opts.AIConcurrency, warnings)
+			aiActive, aiProviders, warnings = e.runLayer2(ctx, analyzer, parsedFiles, opts.AIConcurrency, warnings)
 		}
 	}
 
@@ -161,7 +162,7 @@ func (e *Engine) Scan(ctx context.Context, targetPath string, opts Options) (*mo
 	sortFindingsDeterministically(findings)
 	sortWarningsDeterministically(warnings)
 
-	summary := buildSummary(len(parsedFiles), findings, time.Since(start), aiActive)
+	summary := buildSummary(len(parsedFiles), findings, time.Since(start), aiActive, aiProviders)
 
 	return &models.ScanResult{
 		Findings: findings,
@@ -196,9 +197,9 @@ func (e *Engine) runLayer2(
 	parsedFiles []*scannedFile,
 	aiConcurrency int,
 	warnings []ScanWarning,
-) (bool, []ScanWarning) {
+) (bool, []string, []ScanWarning) {
 	if len(parsedFiles) == 0 {
-		return true, warnings
+		return true, nil, warnings
 	}
 
 	if aiConcurrency <= 0 {
@@ -211,6 +212,7 @@ func (e *Engine) runLayer2(
 	var (
 		mu             sync.Mutex
 		anyAISucceeded bool
+		providerSet    = make(map[string]struct{})
 	)
 
 	g, gctx := errgroup.WithContext(ctx)
@@ -253,6 +255,9 @@ func (e *Engine) runLayer2(
 
 			mu.Lock()
 			anyAISucceeded = true
+			if p := strings.TrimSpace(resp.Provider); p != "" {
+				providerSet[p] = struct{}{}
+			}
 			warnings = append(warnings, patchWarnings...)
 			mu.Unlock()
 			return nil
@@ -260,7 +265,17 @@ func (e *Engine) runLayer2(
 	}
 
 	_ = g.Wait()
-	return anyAISucceeded, warnings
+
+	var providers []string
+	if len(providerSet) > 0 {
+		providers = make([]string, 0, len(providerSet))
+		for p := range providerSet {
+			providers = append(providers, p)
+		}
+		slices.Sort(providers)
+	}
+
+	return anyAISucceeded, providers, warnings
 }
 
 func (e *Engine) mergeAIResponse(sf *scannedFile, resp *ai.AnalysisResponse, redactedLines []string) []ScanWarning {
@@ -419,7 +434,7 @@ func sortWarningsDeterministically(warnings []ScanWarning) {
 	})
 }
 
-func buildSummary(scannedFiles int, findings []models.Finding, elapsed time.Duration, aiEnabled bool) models.ScanSummary {
+func buildSummary(scannedFiles int, findings []models.Finding, elapsed time.Duration, aiEnabled bool, aiProviders []string) models.ScanSummary {
 	bySev := map[string]int{
 		string(models.SeverityCritical): 0,
 		string(models.SeverityHigh):     0,
@@ -457,5 +472,6 @@ func buildSummary(scannedFiles int, findings []models.Finding, elapsed time.Dura
 		TotalEstimatedSavingUSD: totalSaving,
 		DurationMs:              elapsed.Milliseconds(),
 		AIEnabled:               aiEnabled,
+		AIProviders:             aiProviders,
 	}
 }

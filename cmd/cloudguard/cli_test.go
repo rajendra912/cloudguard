@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -106,12 +107,15 @@ func TestResolveScanConfig(t *testing.T) {
 		}
 	})
 
-	t.Run("rejects --no-ai combined with --fix or --fix-yes", func(t *testing.T) {
+	t.Run("rejects --no-ai combined with --fix, --fix-yes, or --ai-provider", func(t *testing.T) {
 		if _, err := resolveScanConfig(targetDir, &scanOptions{format: "table", noAI: true, fix: true, concurrency: 1}); err == nil {
 			t.Fatal("expected error for --no-ai --fix")
 		}
 		if _, err := resolveScanConfig(targetDir, &scanOptions{format: "table", noAI: true, fixYes: true, concurrency: 1}); err == nil {
 			t.Fatal("expected error for --no-ai --fix-yes")
+		}
+		if _, err := resolveScanConfig(targetDir, &scanOptions{format: "table", noAI: true, aiProvider: "gemini", concurrency: 1}); err == nil {
+			t.Fatal("expected error for --no-ai --ai-provider")
 		}
 	})
 
@@ -221,8 +225,11 @@ func TestScanCommandLayer1EndToEndAndExitCodes(t *testing.T) {
 				t.Errorf("scan output missing rule %s\noutput:\n%s", r.ID, out)
 			}
 		}
-		if !strings.Contains(out, "findings=18") {
-			t.Errorf("expected findings=18 in summary, got:\n%s", out)
+		if !strings.Contains(out, "Findings      : 18") {
+			t.Errorf("expected 18 findings in summary box, got:\n%s", out)
+		}
+		if strings.Contains(out, "\x1b[") {
+			t.Error("expected zero ANSI escape sequences on non-TTY bytes.Buffer")
 		}
 	})
 
@@ -231,8 +238,8 @@ func TestScanCommandLayer1EndToEndAndExitCodes(t *testing.T) {
 		if err != nil {
 			t.Fatalf("expected nil error (exit code 0) with --fail-on NONE, got: %v", err)
 		}
-		if !strings.Contains(out, "findings=18") {
-			t.Errorf("expected findings=18 in output, got:\n%s", out)
+		if !strings.Contains(out, "Findings      : 18") {
+			t.Errorf("expected 18 findings in output, got:\n%s", out)
 		}
 	})
 
@@ -246,8 +253,49 @@ func TestScanCommandLayer1EndToEndAndExitCodes(t *testing.T) {
 		if !strings.Contains(out, "GEMINI_API_KEY not set") {
 			t.Errorf("expected fallback warning in output:\n%s", out)
 		}
-		if !strings.Contains(out, "findings=18") || !strings.Contains(out, "ai=false") {
-			t.Errorf("expected 18 Layer 1 findings and ai=false in output:\n%s", out)
+		if !strings.Contains(out, "Findings      : 18") || !strings.Contains(out, "AI Layer 2    : disabled") {
+			t.Errorf("expected 18 Layer 1 findings and AI Layer 2 disabled in output:\n%s", out)
+		}
+	})
+
+	t.Run("all four formats and --output file export work cleanly", func(t *testing.T) {
+		tmpDir := t.TempDir()
+
+		// JSON to file
+		jsonFile := filepath.Join(tmpDir, "reports", "audit.json")
+		if _, err := executeCLI(t, "scan", vulnDir, "--no-ai", "--fail-on", "NONE", "--format", "json", "--output", jsonFile); err != nil {
+			t.Fatalf("json --output failed: %v", err)
+		}
+		jsonBytes, err := os.ReadFile(jsonFile)
+		if err != nil {
+			t.Fatalf("read json output: %v", err)
+		}
+		var parsed models.ScanResult
+		if err := json.Unmarshal(jsonBytes, &parsed); err != nil || parsed.Summary.TotalFindings != 18 {
+			t.Fatalf("invalid JSON output file: err=%v total=%d", err, parsed.Summary.TotalFindings)
+		}
+
+		// Markdown to stdout
+		mdOut, err := executeCLI(t, "scan", vulnDir, "--no-ai", "--fail-on", "NONE", "--format", "markdown")
+		if err != nil {
+			t.Fatalf("markdown format failed: %v", err)
+		}
+		if !strings.Contains(mdOut, "## CloudGuard IaC Audit Report") || !strings.Contains(mdOut, "<details>") {
+			t.Errorf("unexpected markdown output:\n%s", mdOut)
+		}
+
+		// SARIF to file
+		sarifFile := filepath.Join(tmpDir, "cloudguard.sarif")
+		if _, err := executeCLI(t, "scan", vulnDir, "--no-ai", "--fail-on", "NONE", "--format", "sarif", "--output", sarifFile); err != nil {
+			t.Fatalf("sarif --output failed: %v", err)
+		}
+		sarifBytes, err := os.ReadFile(sarifFile)
+		if err != nil {
+			t.Fatalf("read sarif output: %v", err)
+		}
+		var sarifMap map[string]any
+		if err := json.Unmarshal(sarifBytes, &sarifMap); err != nil || sarifMap["version"] != "2.1.0" {
+			t.Fatalf("invalid SARIF output file: err=%v version=%v", err, sarifMap["version"])
 		}
 	})
 
@@ -256,8 +304,8 @@ func TestScanCommandLayer1EndToEndAndExitCodes(t *testing.T) {
 		if err != nil {
 			t.Fatalf("expected nil error (exit code 0) on secure fixtures, got: %v", err)
 		}
-		if !strings.Contains(out, "findings=0") {
-			t.Errorf("expected findings=0 in output, got:\n%s", out)
+		if !strings.Contains(out, "Findings      : 0") {
+			t.Errorf("expected 0 findings in output, got:\n%s", out)
 		}
 	})
 
@@ -265,6 +313,7 @@ func TestScanCommandLayer1EndToEndAndExitCodes(t *testing.T) {
 		cases := [][]string{
 			{"scan", vulnDir, "--no-ai", "--fix"},
 			{"scan", vulnDir, "--no-ai", "--fix-yes"},
+			{"scan", vulnDir, "--no-ai", "--ai-provider", "gemini"},
 			{"scan", vulnDir, "--ai-provider", "unknown-provider"},
 			{"scan", vulnDir, "--concurrency", "-2"},
 			{"scan", vulnDir, "--format", "csv"},

@@ -2,18 +2,19 @@ package main
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
-	"text/tabwriter"
 
 	"github.com/rajendra912/cloudguard/internal/config"
 	"github.com/rajendra912/cloudguard/internal/engine"
+	"github.com/rajendra912/cloudguard/internal/fixer"
 	"github.com/rajendra912/cloudguard/internal/models"
+	"github.com/rajendra912/cloudguard/internal/reporter"
 	"github.com/spf13/cobra"
 )
 
@@ -85,12 +86,33 @@ func newScanCmd() *cobra.Command {
 			for _, w := range warnings {
 				fmt.Fprintf(cmd.ErrOrStderr(), "Warning [%s]: %s\n", w.FilePath, w.Message)
 			}
-			if resolved.Fix {
-				fmt.Fprintln(cmd.ErrOrStderr(), "Note: interactive --fix patch application will be activated in Phase 4; validated AI patches are included in the scan result.")
+
+			if err := writeScanReport(cmd.OutOrStdout(), resolved.OutputPath, resolved.Format, result); err != nil {
+				return &ExitError{Code: models.ExitCodeError, Err: err}
 			}
 
-			if err := writeInterimReport(cmd.OutOrStdout(), resolved.OutputPath, resolved.Format, result); err != nil {
-				return &ExitError{Code: models.ExitCodeError, Err: err}
+			if resolved.Fix {
+				fx := fixer.New(fixer.Options{
+					AutoApprove: resolved.FixYes,
+					Color:       reporter.ShouldUseColor(cmd.OutOrStdout(), false),
+					In:          cmd.InOrStdin(),
+					Out:         cmd.OutOrStdout(),
+					ErrOut:      cmd.ErrOrStderr(),
+				})
+				fixSummary, fixErr := fx.Apply(result)
+				if fixErr != nil {
+					return &ExitError{Code: models.ExitCodeError, Err: fixErr}
+				}
+				if fixSummary.PatchesApplied > 0 || fixSummary.PatchesSkipped > 0 || fixSummary.PatchesFailedAST > 0 {
+					fmt.Fprintf(
+						cmd.ErrOrStderr(),
+						"Auto-Fix Summary: files_modified=%d, applied=%d, skipped=%d, failed_ast=%d\n",
+						fixSummary.FilesModified,
+						fixSummary.PatchesApplied,
+						fixSummary.PatchesSkipped,
+						fixSummary.PatchesFailedAST,
+					)
+				}
 			}
 
 			if result.HasFindingsAtLeast(resolved.FailOn) {
@@ -134,7 +156,12 @@ func resolveScanConfig(targetPath string, opts *scanOptions) (*resolvedScanConfi
 
 	fix := opts.fix || opts.fixYes
 	if opts.noAI && fix {
-		return nil, errors.New("--fix and --fix-yes require Gemini AI Layer 2 and cannot be combined with --no-ai")
+		return nil, errors.New("--fix and --fix-yes require AI Layer 2 and cannot be combined with --no-ai")
+	}
+
+	aiProvider := strings.TrimSpace(opts.aiProvider)
+	if opts.noAI && aiProvider != "" {
+		return nil, errors.New("--ai-provider cannot be combined with --no-ai")
 	}
 
 	cfg, err := config.LoadForCLI(opts.configPath)
@@ -151,7 +178,6 @@ func resolveScanConfig(targetPath string, opts *scanOptions) (*resolvedScanConfi
 		failOn = parsed
 	}
 
-	aiProvider := strings.TrimSpace(opts.aiProvider)
 	if aiProvider != "" && !cfg.AI.HasProvider(aiProvider) {
 		return nil, fmt.Errorf(
 			"invalid --ai-provider %q: not defined in config (available providers: %s)",
@@ -178,62 +204,31 @@ func resolveScanConfig(targetPath string, opts *scanOptions) (*resolvedScanConfi
 	}, nil
 }
 
-func writeInterimReport(stdout io.Writer, outputPath string, format string, result *models.ScanResult) error {
-	var buf bytes.Buffer
-
-	switch format {
-	case "json":
-		enc := json.NewEncoder(&buf)
-		enc.SetIndent("", "  ")
-		if err := enc.Encode(result); err != nil {
-			return fmt.Errorf("encode json report: %w", err)
-		}
-	default:
-		renderInterimTable(&buf, result)
+func writeScanReport(stdout io.Writer, outputPath string, format string, result *models.ScanResult) error {
+	isFileOutput := outputPath != ""
+	rep, err := reporter.New(format, reporter.Options{
+		Color:   reporter.ShouldUseColor(stdout, isFileOutput),
+		Version: version,
+	})
+	if err != nil {
+		return err
 	}
 
-	if outputPath != "" {
+	if isFileOutput {
+		var buf bytes.Buffer
+		if err := rep.Write(&buf, result); err != nil {
+			return fmt.Errorf("render %s report: %w", format, err)
+		}
+		if dir := filepath.Dir(outputPath); dir != "" && dir != "." {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				return fmt.Errorf("create output directory %q: %w", dir, err)
+			}
+		}
 		if err := os.WriteFile(outputPath, buf.Bytes(), 0o644); err != nil {
 			return fmt.Errorf("write output %q: %w", outputPath, err)
 		}
 		return nil
 	}
 
-	_, err := io.Copy(stdout, &buf)
-	return err
-}
-
-func renderInterimTable(w io.Writer, result *models.ScanResult) {
-	if len(result.Findings) == 0 {
-		fmt.Fprintln(w, "No security or cost violations detected.")
-	} else {
-		tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-		fmt.Fprintln(tw, "SEVERITY\tRULE ID\tSOURCE\tCATEGORY\tLOCATION\tTITLE")
-		fmt.Fprintln(tw, "--------\t-------\t------\t--------\t--------\t-----")
-		for _, f := range result.Findings {
-			loc := fmt.Sprintf("%s:%d", f.FilePath, f.StartLine)
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", f.Severity, f.RuleID, f.Source, f.Category, loc, f.Title)
-		}
-		_ = tw.Flush()
-	}
-
-	s := result.Summary
-	savingStr := ""
-	if s.TotalEstimatedSavingUSD > 0 {
-		savingStr = fmt.Sprintf(", est_saving=$%.2f/mo", s.TotalEstimatedSavingUSD)
-	}
-	fmt.Fprintf(
-		w,
-		"\nSummary: scanned=%d files, findings=%d (CRITICAL=%d, HIGH=%d, MEDIUM=%d, LOW=%d), health_score=%d/100, ai=%v%s, duration=%dms\n",
-		s.TotalFilesScanned,
-		s.TotalFindings,
-		s.BySeverity[string(models.SeverityCritical)],
-		s.BySeverity[string(models.SeverityHigh)],
-		s.BySeverity[string(models.SeverityMedium)],
-		s.BySeverity[string(models.SeverityLow)],
-		s.HealthScore,
-		s.AIEnabled,
-		savingStr,
-		s.DurationMs,
-	)
+	return rep.Write(stdout, result)
 }

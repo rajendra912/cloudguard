@@ -80,6 +80,7 @@ type ScanSummary struct {
 	TotalEstimatedSavingUSD float64        `json:"total_estimated_saving_usd"`
 	DurationMs              int64          `json:"duration_ms"`
 	AIEnabled               bool           `json:"ai_enabled"`
+	AIProviders             []string       `json:"ai_providers,omitempty"`
 }
 
 // ScanResult is the top-level output contract produced by the CloudGuard engine.

@@ -111,6 +111,7 @@ func cloneAnalysisResponse(in *AnalysisResponse) *AnalysisResponse {
 	out := &AnalysisResponse{
 		Enrichments:   make([]FindingEnrichment, len(in.Enrichments)),
 		ExtraFindings: make([]models.Finding, len(in.ExtraFindings)),
+		Provider:      in.Provider,
 	}
 	for i, e := range in.Enrichments {
 		cp := e

@@ -192,6 +192,7 @@ func TestEngineLayer2EnrichmentDoubleRedactionAndPatchValidation(t *testing.T) {
 
 	mock := &ai.MockAnalyzer{
 		Response: &ai.AnalysisResponse{
+			Provider: "ollama",
 			Enrichments: []ai.FindingEnrichment{
 				{
 					RuleID:                    "CG-DKR-001",
@@ -279,6 +280,9 @@ func TestEngineLayer2EnrichmentDoubleRedactionAndPatchValidation(t *testing.T) {
 
 	if !res.Summary.AIEnabled {
 		t.Error("expected Summary.AIEnabled == true")
+	}
+	if !reflect.DeepEqual(res.Summary.AIProviders, []string{"ollama"}) {
+		t.Errorf("Summary.AIProviders = %v, want [ollama]", res.Summary.AIProviders)
 	}
 	if res.Summary.TotalEstimatedSavingUSD != 25.0 {
 		t.Errorf("TotalEstimatedSavingUSD = %v, want 25.0", res.Summary.TotalEstimatedSavingUSD)

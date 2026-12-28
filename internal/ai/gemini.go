@@ -128,6 +128,9 @@ func (g *GeminiAnalyzer) Analyze(ctx context.Context, req AnalysisRequest) (*Ana
 	if err != nil {
 		return nil, fmt.Errorf("invalid structured output from Gemini: %s", SanitizeError(err, secrets...))
 	}
+	if resp.Provider == "" {
+		resp.Provider = "gemini"
+	}
 	return resp, nil
 }
 
