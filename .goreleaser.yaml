@@ -1,0 +1,72 @@
+version: 2
+
+project_name: cloudguard
+
+before:
+  hooks:
+    - go mod tidy
+
+builds:
+  - id: cloudguard
+    main: ./cmd/cloudguard
+    binary: cloudguard
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X main.version={{.Version}} -X main.commit={{.ShortCommit}} -X main.buildDate={{.Date}}
+    goos:
+      - linux
+      - darwin
+      - windows
+    goarch:
+      - amd64
+      - arm64
+
+archives:
+  - id: default
+    formats:
+      - tar.gz
+    format_overrides:
+      - goos: windows
+        formats:
+          - zip
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - README.md
+      - LICENSE
+
+checksum:
+  name_template: "checksums.txt"
+  algorithm: sha256
+
+changelog:
+  sort: asc
+  use: git
+  filters:
+    exclude:
+      - "^Merge pull request"
+      - "^Merge branch"
+  groups:
+    - title: "Features"
+      regexp: '^.*?feat(\([^)]+\))?!?:.+$'
+      order: 0
+    - title: "Bug Fixes"
+      regexp: '^.*?fix(\([^)]+\))?!?:.+$'
+      order: 1
+    - title: "CI & Infrastructure"
+      regexp: '^.*?ci(\([^)]+\))?!?:.+$'
+      order: 2
+    - title: "Documentation"
+      regexp: '^.*?docs(\([^)]+\))?!?:.+$'
+      order: 3
+    - title: "Other Changes"
+      order: 999
+
+release:
+  github:
+    owner: rajendra912
+    name: cloudguard
+  draft: false
+  prerelease: auto

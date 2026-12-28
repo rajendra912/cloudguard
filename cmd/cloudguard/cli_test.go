@@ -429,11 +429,13 @@ func TestDogfoodDockerfileAndWorkflowYAMLValidity(t *testing.T) {
 		}
 	})
 
-	t.Run("action.yml and GitHub Actions workflow YAMLs are syntactically valid", func(t *testing.T) {
+	t.Run("action.yml, GoReleaser v2, and GitHub Actions workflow YAMLs are syntactically valid", func(t *testing.T) {
 		yamlFiles := []string{
 			filepath.Join("..", "..", "action.yml"),
+			filepath.Join("..", "..", ".goreleaser.yaml"),
 			filepath.Join("..", "..", ".github", "workflows", "ci.yml"),
 			filepath.Join("..", "..", ".github", "workflows", "pr-audit-demo.yml"),
+			filepath.Join("..", "..", ".github", "workflows", "release.yml"),
 		}
 		for _, p := range yamlFiles {
 			data, err := os.ReadFile(p)
@@ -446,6 +448,11 @@ func TestDogfoodDockerfileAndWorkflowYAMLValidity(t *testing.T) {
 			}
 			if len(doc) == 0 {
 				t.Errorf("parsed empty YAML document for %s", p)
+			}
+			if filepath.Base(p) == ".goreleaser.yaml" {
+				if v, ok := doc["version"]; !ok || v != 2 {
+					t.Errorf(".goreleaser.yaml must specify version: 2, got %v", v)
+				}
 			}
 		}
 	})
