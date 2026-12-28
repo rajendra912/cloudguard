@@ -1,0 +1,39 @@
+name: PR IaC Audit Demo
+
+on:
+  pull_request:
+    paths:
+      - "Dockerfile"
+      - "*.Dockerfile"
+      - "**/Dockerfile"
+      - "**/*.Dockerfile"
+      - "**/docker-compose.yml"
+      - "**/docker-compose.yaml"
+      - "**/compose.yml"
+      - "**/compose.yaml"
+      - "**/*.tf"
+
+permissions:
+  contents: read
+  pull-requests: write
+  security-events: write
+
+jobs:
+  iac-audit:
+    name: CloudGuard PR Security & Cost Audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # In your own repository, replace "./" with "rajendra912/cloudguard@v1",
+      # set path to ".", and set fail-on to "HIGH" to enforce CI policy gates.
+      - name: Run CloudGuard Audit
+        uses: ./
+        with:
+          path: "./testdata/vulnerable"
+          fail-on: "NONE"
+          format: "table"
+          gemini-api-key: ${{ secrets.GEMINI_API_KEY }}
+          comment-pr: "true"
+          upload-sarif: "true"

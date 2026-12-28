@@ -92,11 +92,12 @@ func newScanCmd() *cobra.Command {
 			}
 
 			if resolved.Fix {
+				fixerOut := resolveFixerOutput(cmd.OutOrStdout(), cmd.ErrOrStderr(), resolved.Format, resolved.OutputPath)
 				fx := fixer.New(fixer.Options{
 					AutoApprove: resolved.FixYes,
-					Color:       reporter.ShouldUseColor(cmd.OutOrStdout(), false),
+					Color:       reporter.ShouldUseColor(fixerOut, false),
 					In:          cmd.InOrStdin(),
-					Out:         cmd.OutOrStdout(),
+					Out:         fixerOut,
 					ErrOut:      cmd.ErrOrStderr(),
 				})
 				fixSummary, fixErr := fx.Apply(result)
@@ -135,6 +136,13 @@ func newScanCmd() *cobra.Command {
 	flags.IntVar(&opts.concurrency, "concurrency", opts.concurrency, "Number of parallel worker goroutines")
 
 	return cmd
+}
+
+func resolveFixerOutput(stdout, stderr io.Writer, format, outputPath string) io.Writer {
+	if format != "table" && strings.TrimSpace(outputPath) == "" {
+		return stderr
+	}
+	return stdout
 }
 
 func defaultConcurrency() int {

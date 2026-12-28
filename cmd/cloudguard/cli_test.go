@@ -12,6 +12,7 @@ import (
 	"github.com/rajendra912/cloudguard/internal/config"
 	"github.com/rajendra912/cloudguard/internal/models"
 	"github.com/rajendra912/cloudguard/internal/rules"
+	"gopkg.in/yaml.v3"
 )
 
 func executeCLI(t *testing.T, args ...string) (string, error) {
@@ -398,6 +399,56 @@ func TestInitCommand(t *testing.T) {
 	if _, err := executeCLI(t, "init", "--force"); err != nil {
 		t.Fatalf("init --force failed: %v", err)
 	}
+}
+
+func TestResolveFixerOutputKeepsMachineStdoutPure(t *testing.T) {
+	var stdoutBuf, stderrBuf bytes.Buffer
+
+	if got := resolveFixerOutput(&stdoutBuf, &stderrBuf, "table", ""); got != &stdoutBuf {
+		t.Error("expected table format without --output to route fixer to stdout")
+	}
+	for _, fmtName := range []string{"json", "markdown", "sarif"} {
+		if got := resolveFixerOutput(&stdoutBuf, &stderrBuf, fmtName, ""); got != &stderrBuf {
+			t.Errorf("expected %s format without --output to route fixer to stderr", fmtName)
+		}
+		if got := resolveFixerOutput(&stdoutBuf, &stderrBuf, fmtName, "report.out"); got != &stdoutBuf {
+			t.Errorf("expected %s format WITH --output to route fixer to stdout", fmtName)
+		}
+	}
+}
+
+func TestDogfoodDockerfileAndWorkflowYAMLValidity(t *testing.T) {
+	t.Run("root Dockerfile passes self-audit with 0 findings and score 100", func(t *testing.T) {
+		dfPath := filepath.Join("..", "..", "Dockerfile")
+		out, err := executeCLI(t, "scan", dfPath, "--no-ai", "--fail-on", "LOW")
+		if err != nil {
+			t.Fatalf("dogfooding Dockerfile failed: %v\noutput:\n%s", err, out)
+		}
+		if !strings.Contains(out, "Findings      : 0") || !strings.Contains(out, "100/100") {
+			t.Fatalf("expected 0 findings and 100/100 score on Dockerfile, got:\n%s", out)
+		}
+	})
+
+	t.Run("action.yml and GitHub Actions workflow YAMLs are syntactically valid", func(t *testing.T) {
+		yamlFiles := []string{
+			filepath.Join("..", "..", "action.yml"),
+			filepath.Join("..", "..", ".github", "workflows", "ci.yml"),
+			filepath.Join("..", "..", ".github", "workflows", "pr-audit-demo.yml"),
+		}
+		for _, p := range yamlFiles {
+			data, err := os.ReadFile(p)
+			if err != nil {
+				t.Fatalf("read %s: %v", p, err)
+			}
+			var doc map[string]any
+			if err := yaml.Unmarshal(data, &doc); err != nil {
+				t.Errorf("invalid YAML syntax in %s: %v", p, err)
+			}
+			if len(doc) == 0 {
+				t.Errorf("parsed empty YAML document for %s", p)
+			}
+		}
+	})
 }
 
 func TestVersionCommand(t *testing.T) {

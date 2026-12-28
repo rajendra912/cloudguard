@@ -1,0 +1,107 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test & Race Detector
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Check formatting (gofmt)
+        run: |
+          UNFMT=$(gofmt -l .)
+          if [ -n "$UNFMT" ]; then
+            echo "The following Go files are not formatted:"
+            echo "$UNFMT"
+            exit 1
+          fi
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Run unit tests with race detector
+        env:
+          CGO_ENABLED: "1"
+        run: |
+          go test -race -v -coverprofile=coverage.out ./...
+          go tool cover -func=coverage.out | tail -n 1
+
+  lint:
+    name: golangci-lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Run golangci-lint
+        uses: golangci/golangci-lint-action@v7
+        with:
+          version: latest
+
+  build-and-dogfood:
+    name: Build, Self-Audit & Docker
+    runs-on: ubuntu-latest
+    needs: [test]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build CLI binary
+        run: |
+          COMMIT="$(git rev-parse --short HEAD)"
+          BUILD_DATE="$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
+          go build -trimpath \
+            -ldflags="-s -w -X main.version=ci -X main.commit=${COMMIT} -X main.buildDate=${BUILD_DATE}" \
+            -o bin/cloudguard \
+            ./cmd/cloudguard
+
+      - name: Dogfooding self-audit on Dockerfile
+        run: |
+          ./bin/cloudguard scan ./Dockerfile --no-ai --fail-on LOW
+
+      - name: Build distroless Docker image
+        run: |
+          docker build -t cloudguard:ci .
+          docker images cloudguard:ci --format "Image size: {{.Size}}"
+
+      - name: Verify Docker image against secure and vulnerable fixtures
+        run: |
+          docker run --rm -v "${PWD}/testdata:/work:ro" cloudguard:ci scan /work/secure --no-ai --fail-on LOW
+
+          set +e
+          docker run --rm -v "${PWD}/testdata:/work:ro" cloudguard:ci scan /work/vulnerable --no-ai --fail-on HIGH
+          VULN_CODE=$?
+          set -e
+          if [ "$VULN_CODE" -ne 1 ]; then
+            echo "Expected exit code 1 on vulnerable fixtures, got ${VULN_CODE}"
+            exit 1
+          fi

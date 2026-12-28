@@ -1,0 +1,190 @@
+name: "CloudGuard IaC Security & Cost Audit"
+description: "Audit Dockerfiles, Docker Compose files, and Terraform configurations with AST static rules and BYOK Multi-LLM enrichment."
+author: "rajendra912"
+
+branding:
+  icon: "shield"
+  color: "blue"
+
+inputs:
+  path:
+    description: "Target file or directory path to scan."
+    required: false
+    default: "."
+  fail-on:
+    description: "Minimum severity threshold to fail with exit code 1 (CRITICAL|HIGH|MEDIUM|LOW|NONE)."
+    required: false
+    default: "HIGH"
+  format:
+    description: "Primary stdout report format (table|json|markdown|sarif)."
+    required: false
+    default: "table"
+  no-ai:
+    description: "Disable Layer 2 AI enrichment and run offline AST static rules only."
+    required: false
+    default: "false"
+  ai-provider:
+    description: "Override AI provider name configured in .cloudguard.yaml (e.g., gemini, openrouter, ollama)."
+    required: false
+    default: ""
+  gemini-api-key:
+    description: "Google Gemini API key for Layer 2 contextual analysis and auto-fix patches."
+    required: false
+    default: ""
+  openai-api-key:
+    description: "OpenAI-compatible / OpenRouter / Groq API key for BYOK Layer 2 providers."
+    required: false
+    default: ""
+  comment-pr:
+    description: "Post or update a Pull Request audit summary comment using <!-- cloudguard-pr-comment -->."
+    required: false
+    default: "false"
+  upload-sarif:
+    description: "Generate SARIF v2.1.0 report and upload it to GitHub Code Scanning."
+    required: false
+    default: "false"
+
+outputs:
+  exit-code:
+    description: "Original exit code returned by cloudguard scan (0=pass, 1=violation, 2=error)."
+    value: ${{ steps.scan.outputs.exit-code }}
+  sarif-file:
+    description: "Path to the generated SARIF v2.1.0 file when upload-sarif is enabled."
+    value: ${{ steps.scan.outputs.sarif-file }}
+  markdown-file:
+    description: "Path to the generated Markdown report file when comment-pr is enabled."
+    value: ${{ steps.scan.outputs.markdown-file }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Setup Go toolchain
+      uses: actions/setup-go@v5
+      with:
+        go-version-file: ${{ github.action_path }}/go.mod
+
+    - name: Build CloudGuard binary
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        set -euo pipefail
+        cd "$ACTION_PATH"
+        COMMIT="$(git rev-parse --short HEAD 2>/dev/null || echo 'none')"
+        BUILD_DATE="$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
+        go build -trimpath \
+          -ldflags="-s -w -X main.version=action -X main.commit=${COMMIT} -X main.buildDate=${BUILD_DATE}" \
+          -o "${RUNNER_TEMP}/cloudguard" \
+          ./cmd/cloudguard
+
+    - name: Run CloudGuard IaC scan
+      id: scan
+      shell: bash
+      env:
+        INPUT_PATH: ${{ inputs.path }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_FORMAT: ${{ inputs.format }}
+        INPUT_NO_AI: ${{ inputs.no-ai }}
+        INPUT_AI_PROVIDER: ${{ inputs.ai-provider }}
+        INPUT_COMMENT_PR: ${{ inputs.comment-pr }}
+        INPUT_UPLOAD_SARIF: ${{ inputs.upload-sarif }}
+        GEMINI_API_KEY: ${{ inputs.gemini-api-key }}
+        OPENAI_API_KEY: ${{ inputs.openai-api-key }}
+        OPENROUTER_API_KEY: ${{ inputs.openai-api-key }}
+      run: |
+        set -euo pipefail
+        BIN="${RUNNER_TEMP}/cloudguard"
+
+        COMMON_ARGS=("scan" "$INPUT_PATH")
+        if [ "$INPUT_NO_AI" = "true" ]; then
+          COMMON_ARGS+=("--no-ai")
+        fi
+        if [ -n "$INPUT_AI_PROVIDER" ]; then
+          COMMON_ARGS+=("--ai-provider" "$INPUT_AI_PROVIDER")
+        fi
+
+        set +e
+        "$BIN" "${COMMON_ARGS[@]}" --format "$INPUT_FORMAT" --fail-on "$INPUT_FAIL_ON"
+        SCAN_EXIT_CODE=$?
+        set -e
+
+        echo "exit-code=${SCAN_EXIT_CODE}" >> "$GITHUB_OUTPUT"
+
+        MD_FILE=""
+        if [ "$INPUT_COMMENT_PR" = "true" ]; then
+          MD_FILE="${RUNNER_TEMP}/cloudguard-report.md"
+          "$BIN" "${COMMON_ARGS[@]}" --format markdown --fail-on NONE --output "$MD_FILE" || true
+        fi
+        echo "markdown-file=${MD_FILE}" >> "$GITHUB_OUTPUT"
+
+        SARIF_FILE=""
+        if [ "$INPUT_UPLOAD_SARIF" = "true" ]; then
+          SARIF_FILE="${RUNNER_TEMP}/cloudguard.sarif"
+          "$BIN" "${COMMON_ARGS[@]}" --format sarif --fail-on NONE --output "$SARIF_FILE" || true
+        fi
+        echo "sarif-file=${SARIF_FILE}" >> "$GITHUB_OUTPUT"
+
+    - name: Post or update PR audit comment
+      if: inputs.comment-pr == 'true' && github.event_name == 'pull_request' && steps.scan.outputs.markdown-file != ''
+      uses: actions/github-script@v7
+      env:
+        MARKDOWN_FILE: ${{ steps.scan.outputs.markdown-file }}
+      with:
+        script: |
+          const fs = require("fs");
+          const marker = "<!-- cloudguard-pr-comment -->";
+          const filePath = process.env.MARKDOWN_FILE;
+
+          if (!filePath || !fs.existsSync(filePath)) {
+            core.warning("CloudGuard markdown report not found; skipping PR comment.");
+            return;
+          }
+
+          let report = fs.readFileSync(filePath, "utf8");
+          const maxBodyLen = 64000;
+          if (report.length > maxBodyLen) {
+            report = report.slice(0, maxBodyLen) + "\n\n_Report truncated to fit GitHub comment limits._";
+          }
+          const body = `${marker}\n${report}`;
+
+          try {
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              per_page: 100,
+            });
+            const existing = comments.find((c) => c.body && c.body.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                body,
+              });
+            }
+          } catch (err) {
+            core.warning(`Unable to post/update CloudGuard PR comment (check pull-requests: write permission or fork token restrictions): ${err.message}`);
+          }
+
+    - name: Upload SARIF to GitHub Code Scanning
+      if: inputs.upload-sarif == 'true' && steps.scan.outputs.sarif-file != ''
+      continue-on-error: true
+      uses: github/codeql-action/upload-sarif@v3
+      with:
+        sarif_file: ${{ steps.scan.outputs.sarif-file }}
+        category: cloudguard-iac
+
+    - name: Enforce scan exit code
+      shell: bash
+      env:
+        SCAN_EXIT_CODE: ${{ steps.scan.outputs.exit-code }}
+      run: |
+        exit "${SCAN_EXIT_CODE}"
