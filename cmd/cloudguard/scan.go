@@ -28,6 +28,7 @@ type scanOptions struct {
 	format      string
 	failOn      string
 	noAI        bool
+	aiProvider  string
 	fix         bool
 	fixYes      bool
 	configPath  string
@@ -40,6 +41,7 @@ type resolvedScanConfig struct {
 	Format      string
 	FailOn      models.Severity
 	NoAI        bool
+	AIProvider  string
 	Fix         bool
 	FixYes      bool
 	OutputPath  string
@@ -74,6 +76,7 @@ func newScanCmd() *cobra.Command {
 			result, warnings, err := eng.Scan(cmd.Context(), resolved.TargetPath, engine.Options{
 				Concurrency: resolved.Concurrency,
 				AIEnabled:   !resolved.NoAI,
+				AIProvider:  resolved.AIProvider,
 			})
 			if err != nil {
 				return &ExitError{Code: models.ExitCodeError, Err: err}
@@ -101,7 +104,8 @@ func newScanCmd() *cobra.Command {
 	flags := cmd.Flags()
 	flags.StringVarP(&opts.format, "format", "f", opts.format, "Output format (table|json|markdown|sarif)")
 	flags.StringVar(&opts.failOn, "fail-on", "", "Minimum severity to exit with code 1 (CRITICAL|HIGH|MEDIUM|LOW|NONE; defaults to config fail_on)")
-	flags.BoolVar(&opts.noAI, "no-ai", false, "Disable Gemini AI Layer 2 analysis and run offline static rules only")
+	flags.BoolVar(&opts.noAI, "no-ai", false, "Disable AI Layer 2 analysis and run offline static rules only")
+	flags.StringVar(&opts.aiProvider, "ai-provider", "", "Override AI provider from .cloudguard.yaml (e.g., gemini, openrouter, ollama)")
 	flags.BoolVar(&opts.fix, "fix", false, "Interactively review and apply suggested code patches")
 	flags.BoolVar(&opts.fixYes, "fix-yes", false, "Automatically apply suggested patches without confirmation (implies --fix)")
 	flags.StringVarP(&opts.configPath, "config", "c", "", "Path to CloudGuard configuration file (default: .cloudguard.yaml)")
@@ -147,6 +151,15 @@ func resolveScanConfig(targetPath string, opts *scanOptions) (*resolvedScanConfi
 		failOn = parsed
 	}
 
+	aiProvider := strings.TrimSpace(opts.aiProvider)
+	if aiProvider != "" && !cfg.AI.HasProvider(aiProvider) {
+		return nil, fmt.Errorf(
+			"invalid --ai-provider %q: not defined in config (available providers: %s)",
+			aiProvider,
+			strings.Join(cfg.AI.ProviderNames(), ", "),
+		)
+	}
+
 	if _, err := os.Stat(targetPath); err != nil {
 		return nil, fmt.Errorf("invalid scan path %q: %w", targetPath, err)
 	}
@@ -156,6 +169,7 @@ func resolveScanConfig(targetPath string, opts *scanOptions) (*resolvedScanConfi
 		Format:      format,
 		FailOn:      failOn,
 		NoAI:        opts.noAI,
+		AIProvider:  aiProvider,
 		Fix:         fix,
 		FixYes:      opts.fixYes,
 		OutputPath:  strings.TrimSpace(opts.outputPath),

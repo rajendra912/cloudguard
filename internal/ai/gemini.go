@@ -39,12 +39,14 @@ type GeminiConfig struct {
 	Timeout     time.Duration
 	MaxRetries  int
 	BaseBackoff time.Duration
+	AllSecrets  []string
 }
 
 // GeminiAnalyzer calls the Gemini API using Structured Output (JSON Schema) with
 // per-file context timeouts, exponential backoff retries, and secret-safe error scrubbing.
 type GeminiAnalyzer struct {
 	apiKey      string
+	allSecrets  []string
 	model       string
 	timeout     time.Duration
 	maxRetries  int
@@ -80,16 +82,19 @@ func NewGeminiAnalyzer(ctx context.Context, cfg GeminiConfig) (*GeminiAnalyzer, 
 		baseBackoff = DefaultBaseBackoff
 	}
 
+	secrets := append([]string{apiKey}, cfg.AllSecrets...)
+
 	client, err := genai.NewClient(ctx, &genai.ClientConfig{
 		APIKey:  apiKey,
 		Backend: genai.BackendGeminiAPI,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("init gemini client: %s", SanitizeError(err, apiKey))
+		return nil, fmt.Errorf("init gemini client: %s", SanitizeError(err, secrets...))
 	}
 
 	g := &GeminiAnalyzer{
 		apiKey:      apiKey,
+		allSecrets:  secrets,
 		model:       model,
 		timeout:     timeout,
 		maxRetries:  maxRetries,
@@ -110,16 +115,18 @@ func (g *GeminiAnalyzer) Analyze(ctx context.Context, req AnalysisRequest) (*Ana
 		return nil, err
 	}
 
-	rawJSON, err := g.executeWithRetry(callCtx, func(attemptCtx context.Context) (string, error) {
+	secrets := append([]string{g.apiKey}, g.allSecrets...)
+
+	rawJSON, err := retryWithBackoff(callCtx, g.maxRetries, g.baseBackoff, func(attemptCtx context.Context) (string, error) {
 		return g.generateFn(attemptCtx, prompt)
 	})
 	if err != nil {
-		return nil, errors.New(SanitizeError(err, g.apiKey))
+		return nil, errors.New(SanitizeError(err, secrets...))
 	}
 
 	resp, err := ParseAnalysisResponse(rawJSON)
 	if err != nil {
-		return nil, fmt.Errorf("invalid structured output from Gemini: %s", SanitizeError(err, g.apiKey))
+		return nil, fmt.Errorf("invalid structured output from Gemini: %s", SanitizeError(err, secrets...))
 	}
 	return resp, nil
 }
@@ -145,9 +152,9 @@ func (g *GeminiAnalyzer) callGeminiAPI(ctx context.Context, prompt string) (stri
 	return resp.Text(), nil
 }
 
-func (g *GeminiAnalyzer) executeWithRetry(ctx context.Context, fn func(context.Context) (string, error)) (string, error) {
+func retryWithBackoff(ctx context.Context, maxRetries int, baseBackoff time.Duration, fn func(context.Context) (string, error)) (string, error) {
 	var lastErr error
-	totalAttempts := g.maxRetries + 1
+	totalAttempts := maxRetries + 1
 	if totalAttempts < 1 {
 		totalAttempts = 1
 	}
@@ -167,7 +174,7 @@ func (g *GeminiAnalyzer) executeWithRetry(ctx context.Context, fn func(context.C
 			return "", err
 		}
 
-		backoff := computeBackoff(g.baseBackoff, attempt)
+		backoff := computeBackoff(baseBackoff, attempt)
 		timer := time.NewTimer(backoff)
 		select {
 		case <-ctx.Done():

@@ -28,6 +28,7 @@ type Options struct {
 	Concurrency      int
 	AIConcurrency    int
 	AIEnabled        bool
+	AIProvider       string
 	Analyzer         ai.Analyzer
 	MaxFileSizeBytes int64
 }
@@ -173,26 +174,20 @@ func (e *Engine) resolveAnalyzer(ctx context.Context, opts Options) (ai.Analyzer
 		return opts.Analyzer, nil
 	}
 
-	apiKey := strings.TrimSpace(os.Getenv("GEMINI_API_KEY"))
-	if apiKey == "" {
-		return nil, &ScanWarning{
-			FilePath: "ai",
-			Message:  "GEMINI_API_KEY not set; falling back to Layer 1 static analysis",
-		}
-	}
-
-	client, err := ai.NewGeminiAnalyzer(ctx, ai.GeminiConfig{
-		APIKey:  apiKey,
-		Model:   e.cfg.AI.Model,
-		Timeout: e.cfg.AITimeout(),
-	})
+	orch, err := ai.NewOrchestratorFromConfig(ctx, e.cfg.AI, opts.AIProvider)
 	if err != nil {
 		return nil, &ScanWarning{
 			FilePath: "ai",
-			Message:  fmt.Sprintf("failed to initialize Gemini AI client (falling back to Layer 1): %s", ai.SanitizeError(err, apiKey)),
+			Message:  fmt.Sprintf("failed to initialize AI orchestrator (falling back to Layer 1): %s", ai.SanitizeError(err, e.cfg.AI.ActiveAPIKeySecrets()...)),
 		}
 	}
-	return client, nil
+	if !orch.HasRunnableProvider() {
+		return nil, &ScanWarning{
+			FilePath: "ai",
+			Message:  orch.UnavailableMessage() + "; falling back to Layer 1 static analysis",
+		}
+	}
+	return orch, nil
 }
 
 func (e *Engine) runLayer2(
@@ -211,6 +206,7 @@ func (e *Engine) runLayer2(
 	}
 
 	redactor := ai.NewRedactor()
+	activeSecrets := e.cfg.AI.ActiveAPIKeySecrets()
 
 	var (
 		mu             sync.Mutex
@@ -244,7 +240,7 @@ func (e *Engine) runLayer2(
 				mu.Lock()
 				warnings = append(warnings, ScanWarning{
 					FilePath: sf.displayPath,
-					Message:  fmt.Sprintf("AI analysis failed (falling back to Layer 1): %s", ai.SanitizeError(err)),
+					Message:  fmt.Sprintf("AI analysis failed (falling back to Layer 1): %s", ai.SanitizeError(err, activeSecrets...)),
 				})
 				mu.Unlock()
 				return nil

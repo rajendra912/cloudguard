@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -222,7 +223,14 @@ func TestLoadMalformedAndInvalidYAML(t *testing.T) {
 }
 
 func TestDefaultTemplateMatchesDefaultConfig(t *testing.T) {
-	parsed, err := Parse([]byte(DefaultTemplate()))
+	tmpl := DefaultTemplate()
+	for _, want := range []string{"fallback_order", "providers", "gemini", "openrouter", "ollama"} {
+		if !strings.Contains(tmpl, want) {
+			t.Errorf("DefaultTemplate missing BYOK documentation keyword %q", want)
+		}
+	}
+
+	parsed, err := Parse([]byte(tmpl))
 	if err != nil {
 		t.Fatalf("DefaultTemplate failed to parse: %v", err)
 	}
@@ -231,6 +239,143 @@ func TestDefaultTemplateMatchesDefaultConfig(t *testing.T) {
 	if !reflect.DeepEqual(parsed, want) {
 		t.Errorf("parsed DefaultTemplate = %+v, want %+v", parsed, want)
 	}
+}
+
+func TestBYOKMultiProviderConfigAndBackwardCompatibility(t *testing.T) {
+	t.Run("full BYOK config with gemini, openrouter, and local ollama", func(t *testing.T) {
+		yml := `
+ai:
+  model: "gemini-2.5-flash"
+  timeout_seconds: 25
+  fallback_order:
+    - gemini
+    - openrouter
+    - ollama
+  providers:
+    gemini:
+      type: "gemini"
+      model: "gemini-2.5-flash"
+      api_key_env: "GEMINI_API_KEY"
+    openrouter:
+      type: "openai_compat"
+      base_url: "https://openrouter.ai/api/v1"
+      model: "deepseek/deepseek-chat"
+      api_key_env: "OPENROUTER_API_KEY"
+    ollama:
+      type: "openai_compat"
+      base_url: "http://localhost:11434/v1"
+      model: "qwen2.5-coder:7b"
+      api_key_env: ""
+`
+		cfg, err := Parse([]byte(yml))
+		if err != nil {
+			t.Fatalf("Parse BYOK config failed: %v", err)
+		}
+		wantOrder := []string{"gemini", "openrouter", "ollama"}
+		if !reflect.DeepEqual(cfg.AI.FallbackOrder, wantOrder) {
+			t.Errorf("FallbackOrder = %v, want %v", cfg.AI.FallbackOrder, wantOrder)
+		}
+		if len(cfg.AI.Providers) != 3 {
+			t.Fatalf("expected 3 providers, got %d", len(cfg.AI.Providers))
+		}
+		if cfg.AI.Providers["ollama"].APIKeyEnv != "" {
+			t.Errorf("expected empty api_key_env for ollama, got %q", cfg.AI.Providers["ollama"].APIKeyEnv)
+		}
+		if !cfg.AI.HasProvider("openrouter") || cfg.AI.HasProvider("nonexistent") {
+			t.Error("HasProvider check mismatch")
+		}
+
+		t.Setenv("GEMINI_API_KEY", "AIzaSyGeminiKey12345678901234567890123")
+		t.Setenv("OPENROUTER_API_KEY", "sk-or-v1-secret-openrouter-key-999999")
+		secrets := cfg.AI.ActiveAPIKeySecrets()
+		if len(secrets) != 2 {
+			t.Errorf("expected 2 active secrets, got %d", len(secrets))
+		}
+	})
+
+	t.Run("legacy config without providers auto-builds default gemini provider", func(t *testing.T) {
+		yml := `
+ai:
+  model: "gemini-2.5-pro"
+  timeout_seconds: 40
+`
+		cfg, err := Parse([]byte(yml))
+		if err != nil {
+			t.Fatalf("Parse legacy config failed: %v", err)
+		}
+		if !reflect.DeepEqual(cfg.AI.FallbackOrder, []string{"gemini"}) {
+			t.Errorf("FallbackOrder = %v, want [gemini]", cfg.AI.FallbackOrder)
+		}
+		p, ok := cfg.AI.Providers["gemini"]
+		if !ok || p.Model != "gemini-2.5-pro" || p.APIKeyEnv != "GEMINI_API_KEY" {
+			t.Errorf("unexpected synthesized gemini provider: ok=%v p=%+v", ok, p)
+		}
+	})
+
+	t.Run("providers without fallback_order does not merge default gemini", func(t *testing.T) {
+		yml := `
+ai:
+  providers:
+    ollama:
+      type: "openai_compat"
+      base_url: "http://localhost:11434/v1"
+      model: "qwen2.5-coder:7b"
+`
+		cfg, err := Parse([]byte(yml))
+		if err != nil {
+			t.Fatalf("Parse ollama-only config failed: %v", err)
+		}
+		if len(cfg.AI.Providers) != 1 || cfg.AI.HasProvider("gemini") {
+			t.Fatalf("expected only ollama provider, got %+v", cfg.AI.Providers)
+		}
+		if !reflect.DeepEqual(cfg.AI.FallbackOrder, []string{"ollama"}) {
+			t.Errorf("FallbackOrder = %v, want [ollama]", cfg.AI.FallbackOrder)
+		}
+	})
+
+	t.Run("rejects invalid BYOK provider configurations", func(t *testing.T) {
+		cases := []struct {
+			name string
+			yml  string
+		}{
+			{
+				name: "invalid provider type",
+				yml:  "ai:\n  providers:\n    claude:\n      type: anthropic\n      model: claude-3\n",
+			},
+			{
+				name: "openai_compat missing base_url",
+				yml:  "ai:\n  providers:\n    or:\n      type: openai_compat\n      model: deepseek\n",
+			},
+			{
+				name: "base_url missing http/https scheme",
+				yml:  "ai:\n  providers:\n    ollama:\n      type: openai_compat\n      base_url: localhost:11434/v1\n      model: qwen2.5-coder\n",
+			},
+			{
+				name: "base_url unsupported scheme",
+				yml:  "ai:\n  providers:\n    ollama:\n      type: openai_compat\n      base_url: ftp://localhost:11434/v1\n      model: qwen2.5-coder\n",
+			},
+			{
+				name: "empty model inside provider",
+				yml:  "ai:\n  providers:\n    ollama:\n      type: openai_compat\n      base_url: http://localhost:11434/v1\n      model: \"\"\n",
+			},
+			{
+				name: "fallback_order references unregistered provider",
+				yml:  "ai:\n  fallback_order: [gemini, ghost]\n  providers:\n    gemini:\n      type: gemini\n      model: gemini-2.5-flash\n",
+			},
+			{
+				name: "fallback_order set with empty providers",
+				yml:  "ai:\n  fallback_order: [ghost]\n",
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				if _, err := Parse([]byte(tc.yml)); err == nil {
+					t.Fatalf("expected validation error for %s, got nil", tc.name)
+				}
+			})
+		}
+	})
 }
 
 func TestDefaultConfigConcurrencySafety(t *testing.T) {

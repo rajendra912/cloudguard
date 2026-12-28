@@ -37,6 +37,8 @@ type FindingEnrichment struct {
 type AnalysisResponse struct {
 	Enrichments   []FindingEnrichment `json:"enrichments"`
 	ExtraFindings []models.Finding    `json:"extra_findings"`
+	// Provider records which logical provider produced this response (metadata only; not serialized).
+	Provider string `json:"-"`
 }
 
 // Analyzer defines the Layer 2 contextual analysis and auto-fix patch generation contract.

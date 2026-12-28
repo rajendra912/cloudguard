@@ -34,6 +34,7 @@ func TestScanHelpFlags(t *testing.T) {
 		"--format",
 		"--fail-on",
 		"--no-ai",
+		"--ai-provider",
 		"--fix",
 		"--fix-yes",
 		"--config",
@@ -111,6 +112,50 @@ func TestResolveScanConfig(t *testing.T) {
 		}
 		if _, err := resolveScanConfig(targetDir, &scanOptions{format: "table", noAI: true, fixYes: true, concurrency: 1}); err == nil {
 			t.Fatal("expected error for --no-ai --fix-yes")
+		}
+	})
+
+	t.Run("accepts valid --ai-provider and rejects unknown --ai-provider", func(t *testing.T) {
+		byokPath := filepath.Join(targetDir, "byok.yaml")
+		byokContent := `
+ai:
+  fallback_order: ["gemini", "ollama"]
+  providers:
+    gemini:
+      type: "gemini"
+      model: "gemini-2.5-flash"
+      api_key_env: "GEMINI_API_KEY"
+    ollama:
+      type: "openai_compat"
+      base_url: "http://localhost:11434/v1"
+      model: "qwen2.5-coder:7b"
+      api_key_env: ""
+`
+		if err := os.WriteFile(byokPath, []byte(byokContent), 0o644); err != nil {
+			t.Fatalf("write byok config: %v", err)
+		}
+
+		res, err := resolveScanConfig(targetDir, &scanOptions{
+			format:      "table",
+			configPath:  byokPath,
+			aiProvider:  "ollama",
+			concurrency: 1,
+		})
+		if err != nil {
+			t.Fatalf("expected valid --ai-provider ollama to pass, got: %v", err)
+		}
+		if res.AIProvider != "ollama" {
+			t.Errorf("AIProvider = %q, want ollama", res.AIProvider)
+		}
+
+		_, err = resolveScanConfig(targetDir, &scanOptions{
+			format:      "table",
+			configPath:  byokPath,
+			aiProvider:  "does-not-exist",
+			concurrency: 1,
+		})
+		if err == nil || !strings.Contains(err.Error(), "available providers") {
+			t.Fatalf("expected error listing available providers, got: %v", err)
 		}
 	})
 
@@ -220,6 +265,7 @@ func TestScanCommandLayer1EndToEndAndExitCodes(t *testing.T) {
 		cases := [][]string{
 			{"scan", vulnDir, "--no-ai", "--fix"},
 			{"scan", vulnDir, "--no-ai", "--fix-yes"},
+			{"scan", vulnDir, "--ai-provider", "unknown-provider"},
 			{"scan", vulnDir, "--concurrency", "-2"},
 			{"scan", vulnDir, "--format", "csv"},
 			{"scan", filepath.Join(vulnDir, "does-not-exist"), "--no-ai"},
