@@ -25,6 +25,8 @@ It combines a fast, offline **Layer 1 AST Static Engine** (18 built-in rules) wi
 
 ## Architecture
 
+For a deep dive into package boundaries, concurrency guarantees, secret redaction, AST-verified patching, and Architectural Decision Records (ADRs), see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
 ```mermaid
 flowchart LR
     IaC["IaC Targets (Dockerfile, Compose, Terraform)"] --> Discover["File Discovery & ignore_paths (** glob, 5MB cap)"]
