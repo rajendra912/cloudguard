@@ -280,3 +280,21 @@ func TestNewReporterInvalidFormat(t *testing.T) {
 		t.Fatal("expected error for unsupported format xml")
 	}
 }
+
+func TestCodeFenceLangCrossPlatformPaths(t *testing.T) {
+	tests := []struct {
+		path string
+		want string
+	}{
+		{path: `.\testdata\vulnerable\Dockerfile`, want: "dockerfile"},
+		{path: `services\api\prod.Dockerfile`, want: "dockerfile"},
+		{path: `.\deploy\docker-compose.yml`, want: "yaml"},
+		{path: `infra\aws\main.tf`, want: "hcl"},
+		{path: "testdata/secure/Dockerfile", want: "dockerfile"},
+	}
+	for _, tc := range tests {
+		if got := codeFenceLang(tc.path); got != tc.want {
+			t.Errorf("codeFenceLang(%q) = %q, want %q", tc.path, got, tc.want)
+		}
+	}
+}

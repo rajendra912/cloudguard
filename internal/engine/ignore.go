@@ -24,9 +24,7 @@ type IgnoreMatcher struct {
 func NewIgnoreMatcher(patterns []string) *IgnoreMatcher {
 	rules := make([]ignoreRule, 0, len(patterns))
 	for _, raw := range patterns {
-		p := filepath.ToSlash(strings.TrimSpace(raw))
-		p = strings.TrimPrefix(p, "./")
-		p = strings.TrimSuffix(p, "/")
+		p := normalizeSlashPath(raw)
 		if p == "" {
 			continue
 		}
@@ -52,9 +50,7 @@ func (m *IgnoreMatcher) Match(relPath string, isDir bool) bool {
 		return false
 	}
 
-	norm := filepath.ToSlash(strings.TrimSpace(relPath))
-	norm = strings.TrimPrefix(norm, "./")
-	norm = strings.TrimSuffix(norm, "/")
+	norm := normalizeSlashPath(relPath)
 	if norm == "" || norm == "." {
 		return false
 	}
@@ -83,6 +79,19 @@ func (m *IgnoreMatcher) Match(relPath string, isDir bool) bool {
 	}
 
 	return false
+}
+
+// normalizeSlashPath converts both OS-native separators and Windows backslashes into forward slashes,
+// ensuring identical glob matching across Windows, Linux, and macOS.
+func normalizeSlashPath(raw string) string {
+	p := strings.TrimSpace(raw)
+	p = strings.ReplaceAll(p, `\`, "/")
+	p = filepath.ToSlash(p)
+	for strings.HasPrefix(p, "./") {
+		p = strings.TrimPrefix(p, "./")
+	}
+	p = strings.TrimSuffix(p, "/")
+	return p
 }
 
 // matchSegments matches glob segments (supporting "**") against path segments using memoized DP.

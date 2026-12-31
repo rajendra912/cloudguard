@@ -108,3 +108,23 @@ func formatAIStatus(summary models.ScanSummary) string {
 	}
 	return "enabled"
 }
+
+// errWriter captures the first write error across sequential fmt.Fprint* calls.
+type errWriter struct {
+	w   io.Writer
+	err error
+}
+
+func (ew *errWriter) printf(format string, args ...any) {
+	if ew.err != nil {
+		return
+	}
+	_, ew.err = fmt.Fprintf(ew.w, format, args...)
+}
+
+func (ew *errWriter) println(args ...any) {
+	if ew.err != nil {
+		return
+	}
+	_, ew.err = fmt.Fprintln(ew.w, args...)
+}

@@ -29,7 +29,7 @@ func newInitCmd() *cobra.Command {
 			if err != nil {
 				absPath = target
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Created %s\n", absPath)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Created %s\n", absPath)
 			return nil
 		},
 	}

@@ -72,23 +72,31 @@ func newRulesCmd() *cobra.Command {
 			}
 
 			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-			fmt.Fprintln(w, "RULE ID\tTARGET\tSEVERITY\tCATEGORY\tDESCRIPTION")
-			fmt.Fprintln(w, "-------\t------\t--------\t--------\t-----------")
+			if _, err := fmt.Fprintln(w, "RULE ID\tTARGET\tSEVERITY\tCATEGORY\tDESCRIPTION"); err != nil {
+				return &ExitError{Code: models.ExitCodeError, Err: err}
+			}
+			if _, err := fmt.Fprintln(w, "-------\t------\t--------\t--------\t-----------"); err != nil {
+				return &ExitError{Code: models.ExitCodeError, Err: err}
+			}
 			for _, r := range matched {
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", r.ID, r.Target, r.Severity, r.Category, r.Description)
+				if _, err := fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", r.ID, r.Target, r.Severity, r.Category, r.Description); err != nil {
+					return &ExitError{Code: models.ExitCodeError, Err: err}
+				}
 			}
 			if err := w.Flush(); err != nil {
 				return &ExitError{Code: models.ExitCodeError, Err: err}
 			}
 
-			fmt.Fprintf(
+			if _, err := fmt.Fprintf(
 				cmd.OutOrStdout(),
 				"\nTotal: %d rules (dockerfile: %d, compose: %d, terraform: %d)\n",
 				len(matched),
 				counts[rules.TargetDockerfile],
 				counts[rules.TargetCompose],
 				counts[rules.TargetTerraform],
-			)
+			); err != nil {
+				return &ExitError{Code: models.ExitCodeError, Err: err}
+			}
 			return nil
 		},
 	}

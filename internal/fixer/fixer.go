@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -88,12 +89,12 @@ func (f *Fixer) Apply(result *models.ScanResult) (*Summary, error) {
 			summary.OverlapsSkipped++
 			summary.PatchesSkipped++
 			summary.Warnings = append(summary.Warnings, w)
-			fmt.Fprintf(f.opts.ErrOut, "Warning [%s]: %s\n", filePath, w)
+			_, _ = fmt.Fprintf(f.opts.ErrOut, "Warning [%s]: %s\n", filePath, w)
 		}
 
 		var approved []models.Finding
 		for _, cand := range candidates {
-			fmt.Fprintf(
+			_, _ = fmt.Fprintf(
 				f.opts.Out,
 				"\n[%s] %s (%s:%d) — %s\n",
 				cand.Severity,
@@ -102,7 +103,7 @@ func (f *Fixer) Apply(result *models.ScanResult) (*Summary, error) {
 				cand.Patch.StartLine,
 				cand.Title,
 			)
-			fmt.Fprint(f.opts.Out, RenderUnifiedDiff(filePath, cand.Patch, f.opts.Color))
+			_, _ = fmt.Fprint(f.opts.Out, RenderUnifiedDiff(filePath, cand.Patch, f.opts.Color))
 
 			if applyAll {
 				approved = append(approved, cand)
@@ -169,7 +170,7 @@ func (f *Fixer) applyFilePatches(filePath string, approved []models.Finding, sum
 		warn := fmt.Sprintf("skipped writing %s: %v", filePath, err)
 		summary.Warnings = append(summary.Warnings, warn)
 		summary.PatchesSkipped += len(approved)
-		fmt.Fprintf(f.opts.ErrOut, "Warning [%s]: %s\n", filePath, warn)
+		_, _ = fmt.Fprintf(f.opts.ErrOut, "Warning [%s]: %s\n", filePath, warn)
 		return 0, nil
 	}
 
@@ -178,7 +179,7 @@ func (f *Fixer) applyFilePatches(filePath string, approved []models.Finding, sum
 		warn := fmt.Sprintf("aborted patch write for %s: patched content failed AST validation (%v)", filePath, err)
 		summary.Warnings = append(summary.Warnings, warn)
 		summary.PatchesFailedAST += len(approved)
-		fmt.Fprintf(f.opts.ErrOut, "Warning [%s]: %s\n", filePath, warn)
+		_, _ = fmt.Fprintf(f.opts.ErrOut, "Warning [%s]: %s\n", filePath, warn)
 		return 0, nil
 	}
 
@@ -302,7 +303,7 @@ func applyPatchesBottomUp(origBytes []byte, patches []*models.Patch) ([]byte, er
 
 // validatePatchedAST re-parses the patched content in memory with the matching Phase 2 AST parser.
 func validatePatchedAST(filePath string, content []byte) error {
-	base := filepath.Base(filePath)
+	base := path.Base(strings.ReplaceAll(strings.TrimSpace(filePath), `\`, "/"))
 	lower := strings.ToLower(base)
 
 	switch {
@@ -362,7 +363,7 @@ func atomicWriteFile(targetPath string, content []byte, perm os.FileMode) error 
 
 func promptPatchChoice(r *bufio.Reader, out io.Writer) (choice string, gotEOF bool) {
 	for attempts := 0; attempts < 5; attempts++ {
-		fmt.Fprint(out, "Apply patch? [y] terapkan / [n] lewati / [a] terapkan semua / [q] batal: ")
+		_, _ = fmt.Fprint(out, "Apply patch? [y] terapkan / [n] lewati / [a] terapkan semua / [q] batal: ")
 		line, err := r.ReadString('\n')
 		trimmed := strings.ToLower(strings.TrimSpace(line))
 
@@ -383,7 +384,7 @@ func promptPatchChoice(r *bufio.Reader, out io.Writer) (choice string, gotEOF bo
 			if errors.Is(err, io.EOF) {
 				return "q", true
 			}
-			fmt.Fprintln(out, "Invalid input. Enter y, n, a, or q.")
+			_, _ = fmt.Fprintln(out, "Invalid input. Enter y, n, a, or q.")
 		}
 	}
 	return "n", false

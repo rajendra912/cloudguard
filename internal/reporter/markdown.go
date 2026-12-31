@@ -3,7 +3,7 @@ package reporter
 import (
 	"fmt"
 	"io"
-	"path/filepath"
+	"path"
 	"strings"
 
 	"github.com/rajendra912/cloudguard/internal/models"
@@ -16,42 +16,42 @@ type MarkdownReporter struct{}
 func (r *MarkdownReporter) Write(w io.Writer, result *models.ScanResult) error {
 	res := safeResult(result)
 	s := res.Summary
+	ew := &errWriter{w: w}
 
 	crit := s.BySeverity[string(models.SeverityCritical)]
 	high := s.BySeverity[string(models.SeverityHigh)]
 	med := s.BySeverity[string(models.SeverityMedium)]
 	low := s.BySeverity[string(models.SeverityLow)]
 
-	fmt.Fprintln(w, "## CloudGuard IaC Audit Report")
-	fmt.Fprintln(w)
-	fmt.Fprintln(w, "| Metric | Value |")
-	fmt.Fprintln(w, "| :--- | :--- |")
-	fmt.Fprintf(w, "| **Health Score** | %s **%d/100** |\n", scoreEmoji(s.HealthScore), s.HealthScore)
-	fmt.Fprintf(w, "| **Files Scanned** | %d |\n", s.TotalFilesScanned)
-	fmt.Fprintf(w, "| **Total Findings** | %d (CRITICAL: %d, HIGH: %d, MEDIUM: %d, LOW: %d) |\n", s.TotalFindings, crit, high, med, low)
-	fmt.Fprintf(w, "| **AI Analysis** | %s |\n", escapeMDTableCell(formatAIStatus(s)))
-	fmt.Fprintf(w, "| **Est. Monthly Savings** | $%.2f/month |\n", s.TotalEstimatedSavingUSD)
-	fmt.Fprintf(w, "| **Duration** | %dms |\n", s.DurationMs)
-	fmt.Fprintln(w)
+	ew.println("## CloudGuard IaC Audit Report")
+	ew.println()
+	ew.println("| Metric | Value |")
+	ew.println("| :--- | :--- |")
+	ew.printf("| **Health Score** | %s **%d/100** |\n", scoreEmoji(s.HealthScore), s.HealthScore)
+	ew.printf("| **Files Scanned** | %d |\n", s.TotalFilesScanned)
+	ew.printf("| **Total Findings** | %d (CRITICAL: %d, HIGH: %d, MEDIUM: %d, LOW: %d) |\n", s.TotalFindings, crit, high, med, low)
+	ew.printf("| **AI Analysis** | %s |\n", escapeMDTableCell(formatAIStatus(s)))
+	ew.printf("| **Est. Monthly Savings** | $%.2f/month |\n", s.TotalEstimatedSavingUSD)
+	ew.printf("| **Duration** | %dms |\n", s.DurationMs)
+	ew.println()
 
 	if len(res.Findings) == 0 {
-		fmt.Fprintln(w, "No security or cost violations detected.")
-		return nil
+		ew.println("No security or cost violations detected.")
+		return ew.err
 	}
 
 	groups := groupFindingsByFile(res.Findings)
 	for _, grp := range groups {
-		fmt.Fprintf(w, "<details>\n<summary><code>%s</code> — <strong>%d findings</strong></summary>\n\n", grp.FilePath, len(grp.Findings))
+		ew.printf("<details>\n<summary><code>%s</code> — <strong>%d findings</strong></summary>\n\n", grp.FilePath, len(grp.Findings))
 
-		fmt.Fprintln(w, "| Severity | Rule | Line | Source | Category | Issue |")
-		fmt.Fprintln(w, "| :--- | :--- | :--- | :--- | :--- | :--- |")
+		ew.println("| Severity | Rule | Line | Source | Category | Issue |")
+		ew.println("| :--- | :--- | :--- | :--- | :--- | :--- |")
 		for _, f := range grp.Findings {
 			line := fmt.Sprintf("%d", f.StartLine)
 			if f.EndLine > f.StartLine {
 				line = fmt.Sprintf("%d-%d", f.StartLine, f.EndLine)
 			}
-			fmt.Fprintf(
-				w,
+			ew.printf(
 				"| `%s` | `%s` | %s | `%s` | `%s` | %s |\n",
 				f.Severity,
 				f.RuleID,
@@ -61,35 +61,35 @@ func (r *MarkdownReporter) Write(w io.Writer, result *models.ScanResult) error {
 				escapeMDTableCell(f.Title),
 			)
 		}
-		fmt.Fprintln(w)
+		ew.println()
 
 		lang := codeFenceLang(grp.FilePath)
 		for _, f := range grp.Findings {
-			fmt.Fprintf(w, "#### `%s` (%s) — Line %d: %s\n\n", f.RuleID, f.Severity, f.StartLine, f.Title)
+			ew.printf("#### `%s` (%s) — Line %d: %s\n\n", f.RuleID, f.Severity, f.StartLine, f.Title)
 			if msg := strings.TrimSpace(f.Message); msg != "" {
-				fmt.Fprintf(w, "- **Risk:** %s\n", msg)
+				ew.printf("- **Risk:** %s\n", msg)
 			}
 			if rem := strings.TrimSpace(f.Remediation); rem != "" {
-				fmt.Fprintf(w, "- **Remediation:** %s\n", rem)
+				ew.printf("- **Remediation:** %s\n", rem)
 			}
 			if f.EstimatedMonthlySavingUSD > 0 {
-				fmt.Fprintf(w, "- **Estimated Monthly Saving:** $%.2f/month\n", f.EstimatedMonthlySavingUSD)
+				ew.printf("- **Estimated Monthly Saving:** $%.2f/month\n", f.EstimatedMonthlySavingUSD)
 			}
 			if snip := strings.TrimSpace(f.CodeSnippet); snip != "" {
 				fence := "```"
 				if strings.Contains(snip, "```") {
 					fence = "~~~~"
 				}
-				fmt.Fprintf(w, "\n%s%s\n%s\n%s\n", fence, lang, snip, fence)
+				ew.printf("\n%s%s\n%s\n%s\n", fence, lang, snip, fence)
 			}
-			fmt.Fprintln(w)
+			ew.println()
 		}
 
-		fmt.Fprintln(w, "</details>")
-		fmt.Fprintln(w)
+		ew.println("</details>")
+		ew.println()
 	}
 
-	return nil
+	return ew.err
 }
 
 func scoreEmoji(score int) string {
@@ -110,7 +110,8 @@ func escapeMDTableCell(s string) string {
 }
 
 func codeFenceLang(filePath string) string {
-	base := strings.ToLower(filepath.Base(filePath))
+	normalized := strings.ReplaceAll(strings.TrimSpace(filePath), `\`, "/")
+	base := strings.ToLower(path.Base(normalized))
 	switch {
 	case base == "dockerfile" || strings.HasSuffix(base, ".dockerfile"):
 		return "dockerfile"

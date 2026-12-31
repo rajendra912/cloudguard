@@ -47,6 +47,11 @@ func TestIgnoreMatcherSegmentsAndDoubleStar(t *testing.T) {
 			t.Errorf("Match(%q, isDir=%v) = %v, want %v", tc.rel, tc.isDir, got, tc.want)
 		}
 	}
+
+	winMatcher := NewIgnoreMatcher([]string{`examples\**\*.tf`})
+	if !winMatcher.Match("examples/nested/main.tf", false) {
+		t.Error("expected Windows-style ignore pattern to match slash-separated path")
+	}
 }
 
 func TestEngineScanVulnerableAndSecureFixtures(t *testing.T) {

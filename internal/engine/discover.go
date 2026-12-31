@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -30,7 +31,7 @@ type ScanWarning struct {
 
 // ClassifyFile determines whether a filename is a supported CloudGuard IaC target.
 func ClassifyFile(filename string) (rules.TargetType, bool) {
-	base := filepath.Base(filename)
+	base := path.Base(strings.ReplaceAll(strings.TrimSpace(filename), `\`, "/"))
 	lower := strings.ToLower(base)
 
 	if base == "Dockerfile" || strings.HasSuffix(base, ".Dockerfile") || strings.HasSuffix(lower, ".dockerfile") {

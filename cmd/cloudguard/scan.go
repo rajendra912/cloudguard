@@ -84,7 +84,7 @@ func newScanCmd() *cobra.Command {
 			}
 
 			for _, w := range warnings {
-				fmt.Fprintf(cmd.ErrOrStderr(), "Warning [%s]: %s\n", w.FilePath, w.Message)
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning [%s]: %s\n", w.FilePath, w.Message)
 			}
 
 			if err := writeScanReport(cmd.OutOrStdout(), resolved.OutputPath, resolved.Format, result); err != nil {
@@ -105,7 +105,7 @@ func newScanCmd() *cobra.Command {
 					return &ExitError{Code: models.ExitCodeError, Err: fixErr}
 				}
 				if fixSummary.PatchesApplied > 0 || fixSummary.PatchesSkipped > 0 || fixSummary.PatchesFailedAST > 0 {
-					fmt.Fprintf(
+					_, _ = fmt.Fprintf(
 						cmd.ErrOrStderr(),
 						"Auto-Fix Summary: files_modified=%d, applied=%d, skipped=%d, failed_ast=%d\n",
 						fixSummary.FilesModified,

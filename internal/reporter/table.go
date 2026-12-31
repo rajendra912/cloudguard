@@ -29,20 +29,19 @@ type TableReporter struct {
 // Write renders grouped findings and a boxed Health Score summary to w.
 func (r *TableReporter) Write(w io.Writer, result *models.ScanResult) error {
 	res := safeResult(result)
+	ew := &errWriter{w: w}
 
 	if len(res.Findings) == 0 {
-		if _, err := fmt.Fprintln(w, r.paint(ansiBoldGreen, "No security or cost violations detected.")); err != nil {
-			return err
-		}
+		ew.println(r.paint(ansiBoldGreen, "No security or cost violations detected."))
 	} else {
 		groups := groupFindingsByFile(res.Findings)
 		for gIdx, grp := range groups {
 			if gIdx > 0 {
-				fmt.Fprintln(w)
+				ew.println()
 			}
 			header := fmt.Sprintf("File: %s (%d findings)", grp.FilePath, len(grp.Findings))
-			fmt.Fprintln(w, r.paint(ansiBold, header))
-			fmt.Fprintln(w, r.paint(ansiDim, strings.Repeat("-", len(header))))
+			ew.println(r.paint(ansiBold, header))
+			ew.println(r.paint(ansiDim, strings.Repeat("-", len(header))))
 
 			for _, f := range grp.Findings {
 				sevLabel := r.paintSeverity(f.Severity)
@@ -50,8 +49,7 @@ func (r *TableReporter) Write(w io.Writer, result *models.ScanResult) error {
 				if f.EndLine > f.StartLine {
 					lineLabel = fmt.Sprintf("L%d-%d", f.StartLine, f.EndLine)
 				}
-				fmt.Fprintf(
-					w,
+				ew.printf(
 					"  [%s] %s [%s] (%s) %s — %s\n",
 					sevLabel,
 					r.paint(ansiCyan, f.RuleID),
@@ -61,30 +59,30 @@ func (r *TableReporter) Write(w io.Writer, result *models.ScanResult) error {
 					r.paint(ansiBold, f.Title),
 				)
 				if msg := strings.TrimSpace(f.Message); msg != "" {
-					fmt.Fprintf(w, "    Message:     %s\n", msg)
+					ew.printf("    Message:     %s\n", msg)
 				}
 				if snip := strings.TrimSpace(f.CodeSnippet); snip != "" {
-					fmt.Fprintf(w, "    Snippet:     %s\n", formatInlineSnippet(snip))
+					ew.printf("    Snippet:     %s\n", formatInlineSnippet(snip))
 				}
 				if rem := strings.TrimSpace(f.Remediation); rem != "" {
-					fmt.Fprintf(w, "    Remediation: %s\n", rem)
+					ew.printf("    Remediation: %s\n", rem)
 				}
 				if f.EstimatedMonthlySavingUSD > 0 {
-					fmt.Fprintf(w, "    Est. Saving: %s\n", r.paint(ansiBoldGreen, fmt.Sprintf("$%.2f/month", f.EstimatedMonthlySavingUSD)))
+					ew.printf("    Est. Saving: %s\n", r.paint(ansiBoldGreen, fmt.Sprintf("$%.2f/month", f.EstimatedMonthlySavingUSD)))
 				}
 				if f.Patch != nil {
-					fmt.Fprintf(w, "    Auto-Fix:    %s\n", r.paint(ansiCyan, "patch available (use --fix to review)"))
+					ew.printf("    Auto-Fix:    %s\n", r.paint(ansiCyan, "patch available (use --fix to review)"))
 				}
 			}
 		}
 	}
 
-	fmt.Fprintln(w)
-	r.writeSummaryBox(w, res.Summary)
-	return nil
+	ew.println()
+	r.writeSummaryBox(ew, res.Summary)
+	return ew.err
 }
 
-func (r *TableReporter) writeSummaryBox(w io.Writer, s models.ScanSummary) {
+func (r *TableReporter) writeSummaryBox(ew *errWriter, s models.ScanSummary) {
 	crit := s.BySeverity[string(models.SeverityCritical)]
 	high := s.BySeverity[string(models.SeverityHigh)]
 	med := s.BySeverity[string(models.SeverityMedium)]
@@ -94,16 +92,16 @@ func (r *TableReporter) writeSummaryBox(w io.Writer, s models.ScanSummary) {
 	scoreStyled := r.paintScore(s.HealthScore, scoreText)
 
 	border := "+--------------------------------------------------------------+"
-	fmt.Fprintln(w, r.paint(ansiDim, border))
-	fmt.Fprintf(w, "| %-60s |\n", "CloudGuard Audit Summary")
-	fmt.Fprintln(w, r.paint(ansiDim, border))
-	fmt.Fprintf(w, "| Health Score  : %s\n", scoreStyled)
-	fmt.Fprintf(w, "| Files Scanned : %d\n", s.TotalFilesScanned)
-	fmt.Fprintf(w, "| Findings      : %d (CRITICAL=%d, HIGH=%d, MEDIUM=%d, LOW=%d)\n", s.TotalFindings, crit, high, med, low)
-	fmt.Fprintf(w, "| AI Layer 2    : %s\n", formatAIStatus(s))
-	fmt.Fprintf(w, "| Est. Savings  : $%.2f/month\n", s.TotalEstimatedSavingUSD)
-	fmt.Fprintf(w, "| Duration      : %dms\n", s.DurationMs)
-	fmt.Fprintln(w, r.paint(ansiDim, border))
+	ew.println(r.paint(ansiDim, border))
+	ew.printf("| %-60s |\n", "CloudGuard Audit Summary")
+	ew.println(r.paint(ansiDim, border))
+	ew.printf("| Health Score  : %s\n", scoreStyled)
+	ew.printf("| Files Scanned : %d\n", s.TotalFilesScanned)
+	ew.printf("| Findings      : %d (CRITICAL=%d, HIGH=%d, MEDIUM=%d, LOW=%d)\n", s.TotalFindings, crit, high, med, low)
+	ew.printf("| AI Layer 2    : %s\n", formatAIStatus(s))
+	ew.printf("| Est. Savings  : $%.2f/month\n", s.TotalEstimatedSavingUSD)
+	ew.printf("| Duration      : %dms\n", s.DurationMs)
+	ew.println(r.paint(ansiDim, border))
 }
 
 func (r *TableReporter) paint(code, text string) string {

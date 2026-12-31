@@ -21,11 +21,11 @@ func newVersionCmd() *cobra.Command {
 		Args:  cobra.NoArgs,
 		Run: func(cmd *cobra.Command, _ []string) {
 			out := cmd.OutOrStdout()
-			fmt.Fprintf(out, "cloudguard %s\n", version)
-			fmt.Fprintf(out, "  commit:     %s\n", commit)
-			fmt.Fprintf(out, "  build date: %s\n", buildDate)
-			fmt.Fprintf(out, "  go version: %s\n", runtime.Version())
-			fmt.Fprintf(out, "  platform:   %s/%s\n", runtime.GOOS, runtime.GOARCH)
+			_, _ = fmt.Fprintf(out, "cloudguard %s\n", version)
+			_, _ = fmt.Fprintf(out, "  commit:     %s\n", commit)
+			_, _ = fmt.Fprintf(out, "  build date: %s\n", buildDate)
+			_, _ = fmt.Fprintf(out, "  go version: %s\n", runtime.Version())
+			_, _ = fmt.Fprintf(out, "  platform:   %s/%s\n", runtime.GOOS, runtime.GOARCH)
 		},
 	}
 }
