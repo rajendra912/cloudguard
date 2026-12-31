@@ -363,7 +363,7 @@ func atomicWriteFile(targetPath string, content []byte, perm os.FileMode) error 
 
 func promptPatchChoice(r *bufio.Reader, out io.Writer) (choice string, gotEOF bool) {
 	for attempts := 0; attempts < 5; attempts++ {
-		_, _ = fmt.Fprint(out, "Apply patch? [y] terapkan / [n] lewati / [a] terapkan semua / [q] batal: ")
+		_, _ = fmt.Fprint(out, "Apply patch? [y]es / [n]o / [a]ll / [q]uit: ")
 		line, err := r.ReadString('\n')
 		trimmed := strings.ToLower(strings.TrimSpace(line))
 
