@@ -12,18 +12,23 @@ func TestRedactorDockerfileComposeTerraformAndTokens(t *testing.T) {
 	r := NewRedactor()
 
 	t.Run("Dockerfile ENV and ARG", func(t *testing.T) {
+		fakeStripeKey := "sk_" + "live_" + "hardcoded_secret_12345"
+		fakeGitHubToken := "ghp_" + strings.Repeat("a1", 18)
+		fakeGoogleKey := "AIza" + "Sy" + strings.Repeat("A", 33)
+
 		input := strings.Join([]string{
 			"FROM alpine:3.20",
-			"ENV API_SECRET=sk_live_hardcoded_secret_12345",
+			"ENV API_SECRET=" + fakeStripeKey,
 			"ENV DB_PASSWORD my_space_secret",
-			`ARG AUTH_TOKEN="ghp_1234567890abcdefghij1234567890abcd"`,
+			`ARG AUTH_TOKEN="` + fakeGitHubToken + `"`,
+			"ENV CLIENT_ID=" + fakeGoogleKey,
 			"ARG API_KEY",
 			"ENV SAFE_PASSWORD=$DB_PASS",
 			"ENV PASSWORD_FILE=/run/secrets/db_pass",
 		}, "\n")
 
 		got := r.Redact(input)
-		for _, leaked := range []string{"sk_live_hardcoded_secret_12345", "my_space_secret", "ghp_1234567890abcdefghij1234567890abcd"} {
+		for _, leaked := range []string{fakeStripeKey, "my_space_secret", fakeGitHubToken, fakeGoogleKey} {
 			if strings.Contains(got, leaked) {
 				t.Errorf("redacted Dockerfile still contains secret %q:\n%s", leaked, got)
 			}
@@ -67,22 +72,28 @@ func TestRedactorDockerfileComposeTerraformAndTokens(t *testing.T) {
 	})
 
 	t.Run("Terraform credentials, AWS keys, private keys, JWT, and Bearer", func(t *testing.T) {
+		fakeAWSKey := "AKIA" + "IOSFODNN7EXAMPLE"
+		fakeAWSSecret := "wJalrXUtnFEMI/" + "K7MDENG/" + "bPxRfiCYEXAMPLEKEY"
+		fakeJWT := strings.Join([]string{"eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiIxMjM0NTY3ODkwIn0", "abc123def456ghi789"}, ".")
+		pemHeader := "-----BEGIN " + "RSA PRIVATE KEY-----"
+		pemFooter := "-----END " + "RSA PRIVATE KEY-----"
+
 		input := strings.Join([]string{
 			`provider "aws" {`,
-			`  access_key = "AKIAIOSFODNN7EXAMPLE"`,
-			`  secret_key = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"`,
+			`  access_key = "` + fakeAWSKey + `"`,
+			`  secret_key = "` + fakeAWSSecret + `"`,
 			`  password   = var.db_password`,
 			`}`,
-			`Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc123def456ghi789`,
-			"-----BEGIN RSA PRIVATE KEY-----",
+			`Authorization: Bearer ` + fakeJWT,
+			pemHeader,
 			"MIIEowIBAAKCAQEAtestprivatekeybody12345",
-			"-----END RSA PRIVATE KEY-----",
+			pemFooter,
 		}, "\n")
 
 		got := r.Redact(input)
 		for _, leaked := range []string{
-			"AKIAIOSFODNN7EXAMPLE",
-			"wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+			fakeAWSKey,
+			fakeAWSSecret,
 			"eyJhbGciOiJIUzI1NiJ9",
 			"MIIEowIBAAKCAQEAtestprivatekeybody12345",
 		} {
@@ -98,11 +109,13 @@ func TestRedactorDockerfileComposeTerraformAndTokens(t *testing.T) {
 
 func TestRedactFindingsDefensiveCopyAndDoubleRedaction(t *testing.T) {
 	r := NewRedactor()
+	fakeAWSKey := "AKIA" + "IOSFODNN7EXAMPLE"
+	fakeAWSSecret := "wJalrXUtnFEMI/" + "K7MDENG/" + "bPxRfiCYEXAMPLEKEY"
 	orig := []models.Finding{
 		{
 			RuleID:      "CG-TF-006",
-			CodeSnippet: `secret_key = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"`,
-			Message:     `Hardcoded secret AKIAIOSFODNN7EXAMPLE detected.`,
+			CodeSnippet: `secret_key = "` + fakeAWSSecret + `"`,
+			Message:     `Hardcoded secret ` + fakeAWSKey + ` detected.`,
 		},
 	}
 
@@ -110,7 +123,7 @@ func TestRedactFindingsDefensiveCopyAndDoubleRedaction(t *testing.T) {
 	if strings.Contains(redacted[0].CodeSnippet, "wJalrXUtnFEMI") {
 		t.Fatalf("CodeSnippet was not redacted: %q", redacted[0].CodeSnippet)
 	}
-	if strings.Contains(redacted[0].Message, "AKIAIOSFODNN7EXAMPLE") {
+	if strings.Contains(redacted[0].Message, fakeAWSKey) {
 		t.Fatalf("Message was not redacted: %q", redacted[0].Message)
 	}
 	// Original slice must remain unmutated.
@@ -125,7 +138,7 @@ func TestNumberedLinesAndSanitizeError(t *testing.T) {
 		t.Errorf("unexpected NumberedLines output: %q", numbered)
 	}
 
-	fakeKey := "AIzaSyTestSecretKeyValue1234567890abcdef"
+	fakeKey := "AIza" + "Sy" + strings.Repeat("X", 33)
 	err := errors.New("POST https://generativelanguage.googleapis.com/v1beta/models?key=" + fakeKey + " failed with " + fakeKey)
 	sanitized := SanitizeError(err, fakeKey)
 	if strings.Contains(sanitized, fakeKey) {

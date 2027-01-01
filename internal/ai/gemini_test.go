@@ -62,7 +62,7 @@ func TestGeminiAnalyzerRetryPoliciesAndTimeout(t *testing.T) {
 	t.Run("retries transient 429 and 503 then succeeds", func(t *testing.T) {
 		var attempts atomic.Int32
 		g := &GeminiAnalyzer{
-			apiKey:      "AIzaSyDummyTestKey12345678901234567890",
+			apiKey:      "test-gemini-api-key",
 			model:       DefaultModel,
 			timeout:     2 * time.Second,
 			maxRetries:  3,
@@ -97,7 +97,7 @@ func TestGeminiAnalyzerRetryPoliciesAndTimeout(t *testing.T) {
 	})
 
 	t.Run("does NOT retry fatal 401/403 and scrubs API key from error", func(t *testing.T) {
-		secretKey := "AIzaSyVerySecretLeakCheck1234567890abcdef"
+		secretKey := "test-gemini-secret-leak-check-123456"
 		var attempts atomic.Int32
 		g := &GeminiAnalyzer{
 			apiKey:      secretKey,

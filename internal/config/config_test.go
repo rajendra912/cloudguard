@@ -285,8 +285,8 @@ ai:
 			t.Error("HasProvider check mismatch")
 		}
 
-		t.Setenv("GEMINI_API_KEY", "AIzaSyGeminiKey12345678901234567890123")
-		t.Setenv("OPENROUTER_API_KEY", "sk-or-v1-secret-openrouter-key-999999")
+		t.Setenv("GEMINI_API_KEY", "test-gemini-api-key")
+		t.Setenv("OPENROUTER_API_KEY", "test-openrouter-api-key")
 		secrets := cfg.AI.ActiveAPIKeySecrets()
 		if len(secrets) != 2 {
 			t.Errorf("expected 2 active secrets, got %d", len(secrets))

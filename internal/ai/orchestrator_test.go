@@ -73,7 +73,7 @@ func TestOrchestratorFallbackChain(t *testing.T) {
 	})
 
 	t.Run("all providers fail returns clean sanitized aggregate error", func(t *testing.T) {
-		secretKey := "sk-super-secret-provider-key-999999"
+		secretKey := "test-provider-secret-key-999999"
 		p1 := &MockAnalyzer{Err: errors.New("429 quota exceeded for " + secretKey)}
 		p2 := &MockAnalyzer{Err: errors.New("connection refused")}
 

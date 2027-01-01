@@ -185,9 +185,10 @@ func TestEngineDeterministicOrderingAcrossParallelRuns(t *testing.T) {
 func TestEngineLayer2EnrichmentDoubleRedactionAndPatchValidation(t *testing.T) {
 	root := t.TempDir()
 	dfPath := filepath.Join(root, "Dockerfile")
+	fakeSecret := "sk_" + "live_" + "must_never_reach_gemini_999"
 	dfContent := strings.Join([]string{
 		"FROM ubuntu:latest",
-		"ENV API_SECRET=sk_live_must_never_reach_gemini_999",
+		"ENV API_SECRET=" + fakeSecret,
 		"# cloudguard:ignore CG-AI-002",
 		"RUN apt-get update && apt-get install -y curl",
 	}, "\n") + "\n"
@@ -274,11 +275,11 @@ func TestEngineLayer2EnrichmentDoubleRedactionAndPatchValidation(t *testing.T) {
 	if len(calls) != 1 {
 		t.Fatalf("expected 1 AI call, got %d", len(calls))
 	}
-	if strings.Contains(calls[0].RedactedContent, "sk_live_must_never_reach_gemini_999") {
+	if strings.Contains(calls[0].RedactedContent, fakeSecret) {
 		t.Fatalf("RedactedContent leaked raw secret:\n%s", calls[0].RedactedContent)
 	}
 	for _, sf := range calls[0].StaticFindings {
-		if strings.Contains(sf.CodeSnippet, "sk_live_must_never_reach_gemini_999") {
+		if strings.Contains(sf.CodeSnippet, fakeSecret) {
 			t.Fatalf("StaticFindings.CodeSnippet leaked raw secret: %q", sf.CodeSnippet)
 		}
 	}

@@ -41,7 +41,7 @@ func TestOpenAICompatAnalyzerValidAndMarkdownFence(t *testing.T) {
 			Name:        "openrouter",
 			BaseURL:     srv.URL + "/v1",
 			Model:       "deepseek/deepseek-chat",
-			APIKey:      "sk-or-test-key-1234567890",
+			APIKey:      "test-openrouter-api-key",
 			Timeout:     5 * time.Second,
 			BaseBackoff: 1 * time.Millisecond,
 		})
@@ -60,7 +60,7 @@ func TestOpenAICompatAnalyzerValidAndMarkdownFence(t *testing.T) {
 		if gotPath != "/v1/chat/completions" {
 			t.Errorf("path = %q, want /v1/chat/completions", gotPath)
 		}
-		if gotAuth != "Bearer sk-or-test-key-1234567890" {
+		if gotAuth != "Bearer test-openrouter-api-key" {
 			t.Errorf("Authorization header = %q", gotAuth)
 		}
 		if gotRespFmt != "json_object" {
@@ -158,7 +158,7 @@ func TestOpenAICompatRetryPoliciesAndSecretSanitization(t *testing.T) {
 			Name:        "groq",
 			BaseURL:     srv.URL,
 			Model:       "llama-3.3-70b",
-			APIKey:      "gsk_test_1234567890",
+			APIKey:      "test-groq-api-key",
 			Timeout:     5 * time.Second,
 			MaxRetries:  3,
 			BaseBackoff: 1 * time.Millisecond,
@@ -177,7 +177,7 @@ func TestOpenAICompatRetryPoliciesAndSecretSanitization(t *testing.T) {
 
 	t.Run("does NOT retry 401 and scrubs ALL provider secrets from error", func(t *testing.T) {
 		openRouterKey := "custom-openrouter-secret-xyz987654321"
-		geminiKey := "AIzaSyOtherProviderKey1234567890abcdefg"
+		geminiKey := "test-secondary-provider-secret-987654"
 		var attempts atomic.Int32
 
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
